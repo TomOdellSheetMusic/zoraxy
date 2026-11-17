@@ -57,7 +57,7 @@ func restoreUpgradeHeaders(header http.Header, upgradeType string) {
 
 // handleUpgradeResponse hijacks the client connection and tunnels bytes bidirectionally
 // between the client and the upstream after a 101 Switching Protocols response
-func (p *ReverseProxy) handleUpgradeResponse(rw http.ResponseWriter, reqUpType string, res *http.Response) (int, error) {
+func (p *ReverseProxy) handleUpgradeResponse(rw http.ResponseWriter, reqUpType string, res *http.Response, count func(bool, int)) (int, error) {
 	resUpType := upgradeType(res.Header)
 	if !isPrintableASCII(resUpType) {
 		res.Body.Close()
@@ -86,7 +86,7 @@ func (p *ReverseProxy) handleUpgradeResponse(rw http.ResponseWriter, reqUpType s
 
 	//The client may have pipelined bytes before we hijacked, forward them first
 	if buffered := clientBuf.Reader.Buffered(); buffered > 0 {
-		if _, err := io.CopyN(backendConn, clientBuf, int64(buffered)); err != nil {
+		if _, err := io.CopyN(payloadWriter{Writer: backendConn, count: count, upload: true}, clientBuf, int64(buffered)); err != nil {
 			return http.StatusBadGateway, errors.New("failed to forward buffered client bytes: " + err.Error())
 		}
 	}
@@ -104,12 +104,12 @@ func (p *ReverseProxy) handleUpgradeResponse(rw http.ResponseWriter, reqUpType s
 		return http.StatusBadGateway, err
 	}
 
-	tunnelUpgradedConnection(clientConn, backendConn)
+	tunnelUpgradedConnection(clientConn, backendConn, count)
 	return http.StatusSwitchingProtocols, nil
 }
 
 // tunnelUpgradedConnection copies bytes in both directions until either side closes
-func tunnelUpgradedConnection(clientConn net.Conn, backendConn io.ReadWriteCloser) {
+func tunnelUpgradedConnection(clientConn net.Conn, backendConn io.ReadWriteCloser, count func(bool, int)) {
 	timeout := upgradeTunnelTimeout
 
 	//The hijacked connection inherits the server's deadlines, clear or extend them
@@ -121,7 +121,8 @@ func tunnelUpgradedConnection(clientConn net.Conn, backendConn io.ReadWriteClose
 	setConnDeadline(backendConn, deadline)
 
 	done := make(chan struct{}, 2)
-	copyAndSignal := func(dst io.Writer, src io.Reader, dstConn io.ReadWriteCloser, srcConn io.ReadWriteCloser) {
+	copyAndSignal := func(dst io.Writer, src io.Reader, dstConn io.ReadWriteCloser, srcConn io.ReadWriteCloser, upload bool) {
+		dst = payloadWriter{Writer: dst, count: count, upload: upload}
 		if upgradeTunnelRefreshOnActivity {
 			copyWithDeadlineRefresh(dst, src, dstConn, srcConn, timeout)
 		} else {
@@ -130,8 +131,8 @@ func tunnelUpgradedConnection(clientConn net.Conn, backendConn io.ReadWriteClose
 		done <- struct{}{}
 	}
 
-	go copyAndSignal(backendConn, clientConn, backendConn, clientConn)
-	go copyAndSignal(clientConn, backendConn, clientConn, backendConn)
+	go copyAndSignal(backendConn, clientConn, backendConn, clientConn, true)
+	go copyAndSignal(clientConn, backendConn, clientConn, backendConn, false)
 
 	//Either direction closing tears down the tunnel, the deferred Close calls unblock the other
 	<-done

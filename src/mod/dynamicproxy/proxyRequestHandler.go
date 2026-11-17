@@ -205,6 +205,7 @@ func (h *ProxyHandler) hostRequest(w http.ResponseWriter, r *http.Request, targe
 
 	//Handle the request reverse proxy
 	statusCode, err := selectedUpstream.ServeHTTP(w, r, &dpcore.ResponseRewriteRuleSet{
+		CountPayload:                   countTargetPayload(bandwidthHostname(target), selectedUpstream.OriginIpOrDomain),
 		ProxyDomain:                    selectedUpstream.OriginIpOrDomain,
 		OriginalHost:                   reqHostname,
 		UseTLS:                         selectedUpstream.RequireTLS,
@@ -273,6 +274,7 @@ func (h *ProxyHandler) hostWebSocketRequest(w http.ResponseWriter, r *http.Reque
 	}
 
 	wspHandler := websocketproxy.NewProxy(u, websocketproxy.Options{
+		CountPayload:                   countTargetPayload(bandwidthHostname(target), selectedUpstream.OriginIpOrDomain),
 		SkipTLSValidation:              selectedUpstream.SkipCertValidations,
 		SkipOriginCheck:                selectedUpstream.SkipWebSocketOriginCheck,
 		CopyAllHeaders:                 target.EnableWebsocketCustomHeaders,
@@ -313,6 +315,7 @@ func (h *ProxyHandler) vdirRequest(w http.ResponseWriter, r *http.Request, targe
 
 		h.Parent.logRequest(r, true, 101, "vdir-websocket", r.Host, target.Domain, target.parent)
 		wspHandler := websocketproxy.NewProxy(u, websocketproxy.Options{
+			CountPayload:                   countTargetPayload(bandwidthHostname(target.parent), target.Domain),
 			SkipTLSValidation:              target.SkipCertValidations,
 			SkipOriginCheck:                true,                                       //You should not use websocket via virtual directory. But keep this to true for compatibility
 			CopyAllHeaders:                 target.parent.EnableWebsocketCustomHeaders, //Left this as default to prevent nginx user setting / as vdir
@@ -352,6 +355,7 @@ func (h *ProxyHandler) vdirRequest(w http.ResponseWriter, r *http.Request, targe
 
 	//Handle the virtual directory reverse proxy request
 	statusCode, err := target.proxy.ServeHTTP(w, r, &dpcore.ResponseRewriteRuleSet{
+		CountPayload:                   countTargetPayload(bandwidthHostname(target.parent), target.Domain),
 		ProxyDomain:                    target.Domain,
 		OriginalHost:                   reqHostname,
 		UseTLS:                         target.RequireTLS,
@@ -366,7 +370,7 @@ func (h *ProxyHandler) vdirRequest(w http.ResponseWriter, r *http.Request, targe
 		NoRemoveHopByHop:               headerRewriteOptions.DisableHopByHopHeaderRemoval,
 		AllowUpgrade:                   target.parent.EnableUpgradeForwarding,
 		Version:                        target.parent.parent.Option.HostVersion,
-		DevelopmentMode:                 target.parent.parent.Option.DevelopmentMode,
+		DevelopmentMode:                target.parent.parent.Option.DevelopmentMode,
 		AltSvc:                         h.Parent.getAltSvcValue(),
 	})
 
