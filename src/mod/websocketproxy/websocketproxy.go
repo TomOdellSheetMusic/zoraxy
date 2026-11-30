@@ -60,6 +60,8 @@ type WebsocketProxy struct {
 
 // Additional options for websocket proxy runtime
 type Options struct {
+	// CountPayload records forwarded WebSocket message bytes by direction.
+	CountPayload                   func(upload bool, n int)
 	SkipTLSValidation              bool                         //Skip backend TLS validation
 	SkipOriginCheck                bool                         //Skip origin check
 	CopyAllHeaders                 bool                         //Copy all headers from incoming request to backend request
@@ -312,9 +314,9 @@ func (w *WebsocketProxy) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 
 	errClient := make(chan error, 1)
 	errBackend := make(chan error, 1)
-	replicateWebsocketConn := func(dst, src *websocket.Conn, errc chan error) {
+	replicateWebsocketConn := func(dst, src *websocket.Conn, errc chan error, upload bool) {
 		for {
-			msgType, msg, err := src.ReadMessage()
+			msgType, reader, err := src.NextReader()
 			if err != nil {
 				m := websocket.FormatCloseMessage(websocket.CloseNormalClosure, fmt.Sprintf("%v", err))
 				if e, ok := err.(*websocket.CloseError); ok {
@@ -334,8 +336,15 @@ func (w *WebsocketProxy) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 				_ = dst.SetWriteDeadline(newDeadline)
 			}
 
-			// Write the message to the destination connection
-			err = dst.WriteMessage(msgType, msg)
+			// Forward message fragments as they arrive, counting bytes as they are written.
+			writer, err := dst.NextWriter(msgType)
+			if err == nil {
+				_, err = io.Copy(websocketPayloadWriter{Writer: writer, count: w.Options.CountPayload, upload: upload}, reader)
+				closeErr := writer.Close()
+				if err == nil {
+					err = closeErr
+				}
+			}
 			if err != nil {
 				errc <- err
 				break
@@ -344,8 +353,8 @@ func (w *WebsocketProxy) ServeHTTP(rw http.ResponseWriter, req *http.Request) {
 		}
 	}
 
-	go replicateWebsocketConn(connPub, connBackend, errClient)
-	go replicateWebsocketConn(connBackend, connPub, errBackend)
+	go replicateWebsocketConn(connPub, connBackend, errClient, false)
+	go replicateWebsocketConn(connBackend, connPub, errBackend, true)
 
 	var message string
 	select {
@@ -379,4 +388,19 @@ func copyResponse(rw http.ResponseWriter, resp *http.Response) error {
 
 	_, err := io.Copy(rw, resp.Body)
 	return err
+}
+
+// websocketPayloadWriter counts message payload forwarded in each direction.
+type websocketPayloadWriter struct {
+	io.Writer
+	count  func(bool, int)
+	upload bool
+}
+
+func (w websocketPayloadWriter) Write(p []byte) (int, error) {
+	n, err := w.Writer.Write(p)
+	if n > 0 && w.count != nil {
+		w.count(w.upload, n)
+	}
+	return n, err
 }

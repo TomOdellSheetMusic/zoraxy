@@ -18,6 +18,31 @@
         font-size: 0.9em;
     }
 
+    /* Per-target bandwidth */
+    #status .targetBandwidthHeader { display: flex; justify-content: space-between; align-items: flex-start; gap: 1em; flex-wrap: wrap; }
+    #status .targetBandwidthControls { display: flex; align-items: center; gap: 1em; flex-wrap: wrap; }
+    #status .targetBandwidthUnit { display: inline-flex; align-items: center; gap: 0.6em; color: var(--text_color_secondary); font-size: 0.85em; font-weight: 600; white-space: nowrap; }
+    #status .targetBandwidthUnit select { appearance: none; min-width: 7.2em; padding: 0.55em 2em 0.55em 0.8em; border: 1px solid var(--divider_color); border-radius: 0.65em; background: var(--theme_bg_primary); color: var(--text_color); font: inherit; cursor: pointer; }
+    #status .targetBandwidthIntervalButton { padding: 0.55em 0.8em; border: 1px solid var(--divider_color); border-radius: 0.65em; background: var(--theme_bg_primary); color: var(--text_color); font: inherit; cursor: pointer; }
+    #status .targetBandwidthIntervalButton:hover { border-color: var(--text_color_secondary); }
+    #status .targetBandwidthIntervalButton:focus-visible { outline: 2px solid #2185d0; outline-offset: 2px; }
+    #status .targetBandwidthUnitSelect { position: relative; display: inline-flex; }
+    #status .targetBandwidthUnitSelect::after { content: ""; position: absolute; right: 0.85em; top: 43%; width: 0.45em; height: 0.45em; border-right: 1.5px solid currentColor; border-bottom: 1.5px solid currentColor; transform: rotate(45deg); pointer-events: none; }
+    #status .targetBandwidthUnit select:focus-visible { outline: 2px solid #2185d0; outline-offset: 2px; }
+    #status .targetBandwidthTableWrap { overflow-x: auto; }
+    #status table.targetBandwidthTable { width: 100%; min-width: 650px; table-layout: fixed; border-collapse: collapse; margin-top: 0.8em; }
+    #status .targetBandwidthTable th { color: var(--text_color_secondary); font-size: 0.8em; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em; text-align: left; padding: 0.8em 0.7em; border-bottom: 1px solid var(--divider_color); }
+    #status .targetBandwidthTable td { padding: 0.9em 0.7em; border-bottom: 1px solid var(--divider_color); overflow-wrap: anywhere; color: var(--text_color); }
+    #status .targetBandwidthTable tr:last-child td { border-bottom: 0; }
+    #status .targetBandwidthTable th:nth-child(1), #status .targetBandwidthTable th:nth-child(2) { width: 30%; }
+    #status .targetBandwidthTable th:nth-child(3), #status .targetBandwidthTable th:nth-child(4) { width: 20%; text-align: right; }
+    #status .targetBandwidthTable td.bandwidthRate { text-align: right; white-space: nowrap; font-variant-numeric: tabular-nums; }
+    #status .bandwidthRateNumber { display: inline-block; min-width: 8ch; text-align: right; font-weight: 600; }
+    #status .bandwidthRateUnit { display: inline-block; width: 4em; text-align: left; margin-left: 0.35em; color: var(--text_color_secondary); font-size: 0.9em; }
+    #status .bandwidthHost { font-weight: 600; }
+    #status .bandwidthTarget { color: var(--text_color_secondary) !important; }
+    #status .bandwidthEmpty { color: var(--text_color_secondary) !important; text-align: center; }
+
     /* Hero banner */
     #serverstatus{
         position: relative;
@@ -450,6 +475,27 @@
                     <canvas id="networkOutChart"></canvas>
                 </div>
             </div>
+        </div>
+    </div>
+</div>
+
+<div class="standardContainer nobottom">
+    <div class="dashboard-card">
+        <div class="targetBandwidthHeader">
+            <div>
+                <h4>Live Bandwidth by Reverse Proxy Target</h4>
+                <p class="cardSubtitle">Proxied payload traffic by hostname and target.</p>
+            </div>
+            <div class="targetBandwidthControls">
+            <span class="targetBandwidthUnit">Update <button type="button" class="targetBandwidthIntervalButton" id="targetBandwidthInterval" onclick="toggleTargetBandwidthInterval()" aria-label="Update interval: Live, 1 second. Switch to 5 second average">Live (1 sec)</button></span>
+            <label class="targetBandwidthUnit" for="targetBandwidthUnit">Unit <span class="targetBandwidthUnitSelect"><select id="targetBandwidthUnit" onchange="setTargetBandwidthUnit(this.value)"><option value="0">Auto</option><option value="1">bps</option><option value="2">Kbps</option><option value="3">Mbps</option><option value="4">Gbps</option><option value="5">Tbps</option></select></span></label>
+            </div>
+        </div>
+        <div class="targetBandwidthTableWrap">
+            <table class="targetBandwidthTable">
+                <thead><tr><th>Hostname</th><th>Target</th><th>To target</th><th>From target</th></tr></thead>
+                <tbody id="targetBandwidthRows"><tr><td class="bandwidthEmpty" colspan="4">Waiting for traffic data...</td></tr></tbody>
+            </table>
         </div>
     </div>
 </div>
@@ -1261,6 +1307,155 @@
         });
     }
 
+    const targetBandwidthUnits = [
+        { label: "Auto", divisor: 0 },
+        { label: "bps", divisor: 1 },
+        { label: "Kbps", divisor: 1000 },
+        { label: "Mbps", divisor: 1000000 },
+        { label: "Gbps", divisor: 1000000000 },
+        { label: "Tbps", divisor: 1000000000000 }
+    ];
+    let targetBandwidthUnitIndex = 0;
+    let targetBandwidthInterval = 1;
+    let targetBandwidthTimer = null;
+    let targetBandwidthGeneration = 0;
+    let previousTargetBandwidthSample = null;
+    let targetBandwidthRows = [];
+    let targetBandwidthFetching = false;
+    let targetBandwidthReady = false;
+
+    function setTargetBandwidthUnit(value) {
+        const index = Number(value);
+        if (!Number.isInteger(index) || index < 0 || index >= targetBandwidthUnits.length) return;
+        targetBandwidthUnitIndex = index;
+        try {
+            localStorage.setItem("zoraxy_target_bandwidth_unit", targetBandwidthUnits[index].label);
+        } catch (e) {
+            // The selector still works for this session if browser storage is unavailable.
+        }
+        renderTargetBandwidth();
+    }
+
+    function restoreTargetBandwidthUnit() {
+        try {
+            const saved = localStorage.getItem("zoraxy_target_bandwidth_unit");
+            const index = targetBandwidthUnits.findIndex(function(unit) { return unit.label === saved; });
+            if (index >= 0) targetBandwidthUnitIndex = index;
+        } catch (e) {
+            // Default to Auto if browser storage is unavailable.
+        }
+        $("#targetBandwidthUnit").val(String(targetBandwidthUnitIndex));
+    }
+
+    function updateTargetBandwidthIntervalButton() {
+        const live = targetBandwidthInterval === 1;
+        $("#targetBandwidthInterval").text(live ? "Live (1 sec)" : "Average (5 sec)")
+            .attr("aria-label", live ? "Update interval: Live, 1 second. Switch to 5 second average" : "Update interval: 5 second average. Switch to live, 1 second");
+    }
+
+    function toggleTargetBandwidthInterval() {
+        setTargetBandwidthInterval(targetBandwidthInterval === 1 ? "5" : "1");
+    }
+
+    function setTargetBandwidthInterval(value) {
+        if (value !== "1" && value !== "5") return;
+        targetBandwidthInterval = Number(value);
+        updateTargetBandwidthIntervalButton();
+        targetBandwidthGeneration++;
+        previousTargetBandwidthSample = null;
+        targetBandwidthReady = false;
+        renderTargetBandwidth();
+        try { localStorage.setItem("zoraxy_target_bandwidth_interval", value); } catch (e) {}
+        updateTargetBandwidth();
+    }
+
+    function restoreTargetBandwidthInterval() {
+        try {
+            const saved = localStorage.getItem("zoraxy_target_bandwidth_interval");
+            if (saved === "1" || saved === "5") targetBandwidthInterval = Number(saved);
+        } catch (e) {}
+        updateTargetBandwidthIntervalButton();
+    }
+
+    function targetBandwidthRateCell(bps) {
+        let unit = targetBandwidthUnits[targetBandwidthUnitIndex];
+        if (!unit.divisor) {
+            unit = targetBandwidthUnits[1];
+            for (let i = 2; i < targetBandwidthUnits.length; i++) {
+                if (bps < targetBandwidthUnits[i].divisor) break;
+                unit = targetBandwidthUnits[i];
+            }
+        }
+        return $("<td class='bandwidthRate'>").append(
+            $("<span class='bandwidthRateNumber'>").text((bps / unit.divisor).toFixed(2)),
+            $("<span class='bandwidthRateUnit'>").text(unit.label)
+        );
+    }
+
+    function renderTargetBandwidth() {
+        const body = $("#targetBandwidthRows").empty();
+        if (!targetBandwidthRows.length) {
+            body.append($("<tr>").append($("<td class='bandwidthEmpty' colspan='4'>").text(targetBandwidthReady ? "No recent payload traffic" : "Measuring traffic...")));
+            return;
+        }
+        targetBandwidthRows.forEach(function(row) {
+            const tr = $("<tr>").append($("<td class='bandwidthHost'>").text(row.hostname), $("<td class='bandwidthTarget'>").text(row.target));
+            if (targetBandwidthReady) {
+                tr.append(targetBandwidthRateCell(row.upload), targetBandwidthRateCell(row.download));
+            } else {
+                tr.append($("<td class='bandwidthRate'>").text("--"), $("<td class='bandwidthRate'>").text("--"));
+            }
+            body.append(tr);
+        });
+    }
+
+    function targetBandwidthVisible() {
+        return $("#status").is(":visible");
+    }
+
+    function updateTargetBandwidth() {
+        clearTimeout(targetBandwidthTimer);
+        if (!targetBandwidthVisible()) {
+            previousTargetBandwidthSample = null;
+            return;
+        }
+        if (targetBandwidthFetching) return;
+        targetBandwidthFetching = true;
+        const generation = targetBandwidthGeneration;
+        $.getJSON("/api/proxy/bandwidth").done(function(data) {
+            if (!targetBandwidthVisible() || generation !== targetBandwidthGeneration) {
+                previousTargetBandwidthSample = null;
+                return;
+            }
+            const now = performance.now();
+            const current = new Map();
+            data.forEach(function(item) { current.set(JSON.stringify([item.hostname, item.target]), item); });
+            const baseline = previousTargetBandwidthSample;
+            const elapsed = baseline ? (now - baseline.time) / 1000 : 0;
+            targetBandwidthReady = elapsed > 0;
+            targetBandwidthRows = data.map(function(item) {
+                const old = (baseline && baseline.counters.get(JSON.stringify([item.hostname, item.target]))) || {upload: 0, download: 0};
+                return {hostname: item.hostname, target: item.target,
+                    upload: targetBandwidthReady ? Math.max(0, item.upload - old.upload) * 8 / elapsed : 0,
+                    download: targetBandwidthReady ? Math.max(0, item.download - old.download) * 8 / elapsed : 0};
+            });
+            previousTargetBandwidthSample = {time: now, counters: current};
+            targetBandwidthRows.sort(function(a, b) { return (b.upload + b.download) - (a.upload + a.download) || a.hostname.localeCompare(b.hostname) || a.target.localeCompare(b.target); });
+            renderTargetBandwidth();
+        }).fail(function() {
+            if (generation !== targetBandwidthGeneration || !targetBandwidthVisible()) return;
+            previousTargetBandwidthSample = null;
+            targetBandwidthRows = [];
+            targetBandwidthReady = false;
+            $("#targetBandwidthRows").empty().append($("<tr>").append($("<td class='bandwidthEmpty' colspan='4'>").text("Unable to load target bandwidth")));
+        }).always(function() {
+            targetBandwidthFetching = false;
+            if (targetBandwidthVisible()) {
+                targetBandwidthTimer = setTimeout(updateTargetBandwidth, generation === targetBandwidthGeneration ? targetBandwidthInterval * 1000 : 0);
+            }
+        });
+    }
+
     /*
         Initialization & Refresh Timers
     */
@@ -1272,6 +1467,9 @@
         updateSystemResources();
     }
 
+    restoreTargetBandwidthUnit();
+    restoreTargetBandwidthInterval();
+    updateTargetBandwidth();
     initNetIOCharts();
     initStatusDashboard();
     setInterval(fetchNetIOData, 1000);
@@ -1285,6 +1483,9 @@
 
     //Resize charts when switching back to this tab
     tabSwitchEventBind["status"] = function(){
+        targetBandwidthGeneration++;
+        previousTargetBandwidthSample = null;
+        updateTargetBandwidth();
         setTimeout(function(){
             [networkInChart, networkOutChart, methodChart].forEach(function(chart){
                 if (chart != undefined){

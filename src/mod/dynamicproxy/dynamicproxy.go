@@ -362,9 +362,9 @@ func (router *Router) StartProxyService() error {
 				finalListener = ln
 			}
 
-		if err := srv.ServeTLS(finalListener, "", ""); err != nil && err != http.ErrServerClosed {
-			router.Option.Logger.PrintAndLog("dprouter", "Could not start proxy server", err)
-		}
+			if err := srv.ServeTLS(finalListener, "", ""); err != nil && err != http.ErrServerClosed {
+				router.Option.Logger.PrintAndLog("dprouter", "Could not start proxy server", err)
+			}
 
 		}(router.server)
 
@@ -485,6 +485,7 @@ func (router *Router) handleNonTLSRequest(w http.ResponseWriter, r *http.Request
 	}
 
 	selectedUpstream.ServeHTTP(w, r, &dpcore.ResponseRewriteRuleSet{
+		CountPayload:            countTargetPayload(bandwidthHostname(sep), selectedUpstream.OriginIpOrDomain),
 		ProxyDomain:             selectedUpstream.OriginIpOrDomain,
 		OriginalHost:            originalHostHeader,
 		UseTLS:                  selectedUpstream.RequireTLS,

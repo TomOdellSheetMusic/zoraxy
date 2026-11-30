@@ -75,6 +75,9 @@ type ReverseProxy struct {
 }
 
 type ResponseRewriteRuleSet struct {
+	// CountPayload records bytes read from the client and backend, respectively.
+	CountPayload func(upload bool, n int)
+
 	/* Basic Rewrite Rulesets */
 	ProxyDomain       string
 	OriginalHost      string
@@ -386,6 +389,11 @@ func (p *ReverseProxy) ProxyHTTP(rw http.ResponseWriter, req *http.Request, rrr 
 		outreq.TransferEncoding = []string{"identity"}
 	}
 
+	// Count payload as it is consumed so long-running transfers appear live.
+	if rrr.CountPayload != nil && outreq.Body != nil && outreq.Body != http.NoBody {
+		outreq.Body = &payloadCounter{ReadCloser: outreq.Body, count: func(n int) { rrr.CountPayload(true, n) }}
+	}
+
 	// Fix for #1204 HTTP/2 to HTTP/1.1 translation for bodyless POST requests.
 	if outreq.ContentLength == -1 && outreq.Body != nil && outreq.Body != http.NoBody {
 		buf := make([]byte, 1)
@@ -455,7 +463,11 @@ func (p *ReverseProxy) ProxyHTTP(rw http.ResponseWriter, req *http.Request, rrr 
 
 	// An upgraded connection is a raw byte tunnel, not a response body to be rewritten
 	if res.StatusCode == http.StatusSwitchingProtocols {
-		return p.handleUpgradeResponse(rw, reqUpType, res)
+		return p.handleUpgradeResponse(rw, reqUpType, res, rrr.CountPayload)
+	}
+
+	if rrr.CountPayload != nil && res.Body != nil {
+		res.Body = &payloadCounter{ReadCloser: res.Body, count: func(n int) { rrr.CountPayload(false, n) }}
 	}
 
 	// Remove hop-by-hop headers listed in the "Connection" header of the response
@@ -675,12 +687,12 @@ func (p *ReverseProxy) ProxyHTTPS(rw http.ResponseWriter, req *http.Request, rrr
 	}
 
 	go func() {
-		io.Copy(clientConn, proxyConn)
+		io.Copy(payloadWriter{Writer: clientConn, count: rrr.CountPayload}, proxyConn)
 		clientConn.Close()
 		proxyConn.Close()
 	}()
 
-	io.Copy(proxyConn, clientConn)
+	io.Copy(payloadWriter{Writer: proxyConn, count: rrr.CountPayload, upload: true}, clientConn)
 	proxyConn.Close()
 	clientConn.Close()
 
