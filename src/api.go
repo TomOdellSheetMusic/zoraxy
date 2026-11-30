@@ -101,6 +101,7 @@ func RegisterTLSAPIs(authRouter *auth.RouterDef) {
 	authRouter.HandleFunc("/api/cert/tlsMinVersion", handleSetTlsMinVersion)
 	authRouter.HandleFunc("/api/cert/tlsCipherProfile", handleSetTlsCipherProfile)
 	authRouter.HandleFunc("/api/cert/selfSignKeyType", handleSetSelfSignKeyType)
+	authRouter.HandleFunc("/api/cert/acmeKeyType", acmeHandler.HandleCertificateKeyType)
 	authRouter.HandleFunc("/api/cert/resolve", handleCertTryResolve)
 	authRouter.HandleFunc("/api/cert/setPreferredCertificate", handleSetDomainPreferredCertificate)
 

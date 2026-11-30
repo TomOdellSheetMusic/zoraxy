@@ -192,6 +192,19 @@
                             <small>(Algorithm and key size used when generating self-signed certificates; ECDSA is faster and smaller, RSA has the widest client compatibility)</small>
                         </label>
                     </div>
+                    <div style="display: flex; align-items: center; gap: 1em; margin-top: 0.8em;">
+                        <select id="acmeKeyTypeSelect" class="ui dropdown">
+                            <option value="rsa-2048">RSA 2048-bit (default)</option>
+                            <option value="rsa-3072">RSA 3072-bit</option>
+                            <option value="rsa-4096">RSA 4096-bit</option>
+                            <option value="ecdsa-p256">ECDSA P-256</option>
+                            <option value="ecdsa-p384">ECDSA P-384</option>
+                        </select>
+                        <label for="acmeKeyTypeSelect" style="margin: 0;">
+                            ACME Certificate Key<br>
+                            <small>Used for new certificates and their next renewal. Existing certificates remain unchanged until renewed.</small>
+                        </label>
+                    </div>
                 </div>
 
                 <!-- Protocols -->
@@ -567,6 +580,33 @@
         });
     }
     initTlsCipherProfileSetting();
+
+    function initCertificateKeyTypeSetting(selector, endpoint, label) {
+        $.get(endpoint, function(value) {
+            $(selector).val(value);
+            $(selector).off("change").on("change", function() {
+                $.cjax({
+                    url: endpoint,
+                    method: "POST",
+                    data: {set: $(this).val()},
+                    success: function(data) {
+                        if (data.error !== undefined) {
+                            msgbox(data.error, false, 5000);
+                            initCertificateKeyTypeSetting(selector, endpoint, label);
+                        } else {
+                            msgbox(label + " updated");
+                        }
+                    },
+                    error: function() {
+                        msgbox("Could not update " + label.toLowerCase(), false, 5000);
+                        initCertificateKeyTypeSetting(selector, endpoint, label);
+                    }
+                });
+            });
+        });
+    }
+    initCertificateKeyTypeSetting("#selfSignKeyTypeSelect", "/api/cert/selfSignKeyType", "Self-signed certificate key");
+    initCertificateKeyTypeSetting("#acmeKeyTypeSelect", "/api/cert/acmeKeyType", "ACME certificate key");
 
     function initDevelopmentMode(){
         $.get("/api/proxy/developmentMode", function(data){
