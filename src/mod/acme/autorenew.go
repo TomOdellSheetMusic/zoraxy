@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"imuslab.com/zoraxy/mod/acme/acmedns"
 	"imuslab.com/zoraxy/mod/info/logger"
 	"imuslab.com/zoraxy/mod/utils"
 )
@@ -479,6 +480,35 @@ func (a *AutoRenewer) HandleSetDNS(w http.ResponseWriter, r *http.Request) {
 
 	if !a.AcmeHandler.Database.TableExists("acme") {
 		a.AcmeHandler.Database.NewTable("acme")
+	}
+
+	// An edit leaves secret inputs blank unless the user replaces them.
+	if r.FormValue("preserveSecrets") == "true" {
+		var previousProvider, previousCredentials string
+		if a.AcmeHandler.Database.Read("acme", filename+"_dns_provider", &previousProvider) == nil && previousProvider == dnsProvider &&
+			a.AcmeHandler.Database.Read("acme", filename+"_dns_credentials", &previousCredentials) == nil {
+			fields, err := acmedns.GetProviderConfigStructure(dnsProvider)
+			if err != nil {
+				utils.SendErrorResponse(w, err.Error())
+				return
+			}
+			var oldValues, newValues map[string]any
+			if json.Unmarshal([]byte(previousCredentials), &oldValues) != nil || json.Unmarshal([]byte(dnsCredentials), &newValues) != nil || newValues == nil {
+				utils.SendErrorResponse(w, "invalid DNS credentials")
+				return
+			}
+			for key, oldValue := range oldValues {
+				if datatype, ok := fields[key]; ok && !isPublicDNSField(key, datatype, oldValue) && newValues[key] == "" {
+					newValues[key] = oldValue
+				}
+			}
+			merged, err := json.Marshal(newValues)
+			if err != nil {
+				utils.SendErrorResponse(w, "invalid DNS credentials")
+				return
+			}
+			dnsCredentials = string(merged)
+		}
 	}
 
 	a.AcmeHandler.Database.Write("acme", filename+"_dns_provider", dnsProvider)

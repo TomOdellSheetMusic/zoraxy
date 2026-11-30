@@ -234,9 +234,10 @@
     $(".dropdown").dropdown();
     $(".checkbox").checkbox();
     const credentialsFor = new URLSearchParams(window.location.search).get("credentialsFor");
+    let savedDNSSettings = null;
     if (credentialsFor) {
       $("#acmeFormTitle").text("Update DNS Challenge Credentials");
-      $("#credentialTarget").text("Certificate match rule: " + credentialsFor + ". Enter the complete credentials for this certificate.").show();
+      $("#credentialTarget").text("Certificate match rule: " + credentialsFor + ". Leave secret fields blank to keep their saved values.").show();
       $("#certificateRequestHint").hide();
       $("#acmeFormTitle").prevAll().hide();
       $("#domainsInput").closest(".ui.form").children(".field").hide();
@@ -508,6 +509,7 @@
     $("input[name=dnsProvider]").on('change', function() {
       let newProviderName = $("#dnsProvider").find("input").val();
       $.get("/api/acme/dns/providers?name=" + newProviderName, function(data){
+        if ($("#dnsProvider").find("input").val() !== newProviderName) return;
         console.log("Loaded required config", data);
         $("#dnsProviderAPIFields").html("");
         //Generate a form for this config
@@ -569,6 +571,20 @@
 
         //Append the optional fields at the bottom, if exists
         $("#dnsProviderAPIFields").append(optionalFieldsHTML);
+        if (credentialsFor) {
+          const saved = savedDNSSettings && savedDNSSettings.provider === newProviderName ? savedDNSSettings : null;
+          $(".dnsConfigField").each(function() {
+            const key = $(this).attr("key");
+            const input = $(this).find("input");
+            if (saved && Object.prototype.hasOwnProperty.call(saved.fields, key)) {
+              if (input.attr("type") === "checkbox") input.prop("checked", saved.fields[key]);
+              else input.val(saved.fields[key]);
+            }
+            if (input.attr("type") === "text" && (!saved || !saved.publicFields.includes(key))) {
+              input.attr("type", "password").attr("placeholder", saved ? "Leave blank to keep saved value" : "Enter value");
+            }
+          });
+        }
       });
     });
 
@@ -713,21 +729,20 @@
       let allFieldsEmpty = true;
       $(".dnsConfigField").each(function(){
         const input = $(this).find("input");
-        if ((!requireCredentials || input.attr("type") === "text") && input.val().trim() != ""){
+        if ((!requireCredentials || input.attr("type") === "text" || input.attr("type") === "password") && input.val().trim() != ""){
           allFieldsEmpty = false;
         }
       });
       if (allFieldsEmpty){
-        if (requireCredentials) {
+        if (requireCredentials && !(savedDNSSettings && savedDNSSettings.provider === $("#dnsProvider").dropdown("get value"))) {
           parent.msgbox("Enter the DNS provider credentials before saving", false, 5000);
           if (callback != undefined) callback(false);
           return;
         }
-        //Do not update config on server side
-        if (callback != undefined){
-          callback(true);
+        if (!requireCredentials) {
+          if (callback != undefined) callback(true);
+          return;
         }
-        return;
       }
 
       dnsProvider = $("#dnsProvider").dropdown("get value");
@@ -760,6 +775,7 @@
           filename: filename,
           dnsProvider: dnsProvider,
           dnsCredentials: JSON.stringify(dnsCredentials),
+          preserveSecrets: requireCredentials,
         },
         success: function(response) {
           //$("#obtainButton").removeClass("loading").removeClass("disabled");
@@ -1041,10 +1057,20 @@
             $("#dnsProviderList").append(`<div class="item" data-value="${providerid}">${providerName}</div>`);
           });
           $("#dnsProvider").dropdown();
-          setTimeout(function(){
-            //The dropdown is large, it takes some time to load
-            $("#dnsProvider").dropdown("set selected", "cloudflare");
-          }, 300)
+          if (credentialsFor) {
+            $.get("/api/acme/autoRenew/getDNS", {filename: credentialsFor}, function(data) {
+              if (data.error) {
+                parent.msgbox(data.error, false, 5000);
+                return;
+              }
+              savedDNSSettings = data;
+              $("#dnsProvider").dropdown("set selected", data.provider);
+            }).fail(function() { parent.msgbox("Could not load DNS settings", false, 5000); });
+          } else {
+            setTimeout(function(){
+              $("#dnsProvider").dropdown("set selected", "cloudflare");
+            }, 300);
+          }
           
         });
       });
