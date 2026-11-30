@@ -105,8 +105,9 @@
   </div>
   <div class="ui divider"></div>
   -->
-  <h3>Generate New Certificate</h3>
-  <p>Enter a new / existing domain(s) to request new certificate(s)</p>
+  <h3 id="acmeFormTitle">Generate New Certificate</h3>
+  <p id="credentialTarget" style="display:none;"></p>
+  <p id="certificateRequestHint">Enter a new / existing domain(s) to request new certificate(s)</p>
   <div class="ui form">
     <div class="field">
       <label>Domain(s)</label>
@@ -218,6 +219,7 @@
       </div>
     </div>
     <button id="obtainButton" class="ui basic button" type="submit"><i class="yellow refresh icon"></i> Get Certificate</button>
+    <button id="updateDNSButton" class="ui basic button" type="button" style="display:none;"><i class="green save icon"></i> Save DNS Credentials</button>
   </div>
   <div class="ui divider"></div>
   <small>First time setting up HTTPS?<br>Try out our <a href="../tools/https.html" target="_blank">wizard</a></small>
@@ -231,6 +233,23 @@
     $(".accordion").accordion();
     $(".dropdown").dropdown();
     $(".checkbox").checkbox();
+    const credentialsFor = new URLSearchParams(window.location.search).get("credentialsFor");
+    if (credentialsFor) {
+      $("#acmeFormTitle").text("Update DNS Challenge Credentials");
+      $("#credentialTarget").text("Certificate match rule: " + credentialsFor + ". Enter the complete credentials for this certificate.").show();
+      $("#certificateRequestHint").hide();
+      $("#acmeFormTitle").prevAll().hide();
+      $("#domainsInput").closest(".ui.form").children(".field").hide();
+      $("#dnsProvider").closest(".field").show();
+      $("#dnsProviderAPIFields").closest(".field").show();
+      $("#useDnsChallenge").prop("checked", true);
+      $("#obtainButton").hide();
+      $("#updateDNSButton").show().on("click", function() {
+        updateCertificateDNS(function(success) {
+          if (success) parent.hideSideWrapper();
+        }, true);
+      });
+    }
 
     // Mutual exclusion: checking one unchecks the other to guarantee at least one NSs check
     $("#disableAuthoritativeNssCheckbox").on("change", function() {
@@ -678,7 +697,7 @@
     }
 
     // Update DNS values for autorenewal
-    function updateCertificateDNS(callback=undefined) {
+    function updateCertificateDNS(callback=undefined, requireCredentials=false) {
       var dns = $("#useDnsChallenge")[0].checked;
       var dnsProvider = "";
       var dnsCredentials = "";
@@ -693,11 +712,17 @@
       //Check if all fields is empty. If yes, do not update the config
       let allFieldsEmpty = true;
       $(".dnsConfigField").each(function(){
-        if ($(this).find("input").val().trim() != ""){
+        const input = $(this).find("input");
+        if ((!requireCredentials || input.attr("type") === "text") && input.val().trim() != ""){
           allFieldsEmpty = false;
         }
       });
       if (allFieldsEmpty){
+        if (requireCredentials) {
+          parent.msgbox("Enter the DNS provider credentials before saving", false, 5000);
+          if (callback != undefined) callback(false);
+          return;
+        }
         //Do not update config on server side
         if (callback != undefined){
           callback(true);
@@ -719,7 +744,7 @@
         return;
       }
 
-      var filename = getFilename();
+      var filename = credentialsFor || getFilename();
       if (filename == '') {
         parent.msgbox("Domain to renew cannot be empty", false, 5000);
         if (callback != undefined){

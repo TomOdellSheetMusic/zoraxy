@@ -475,10 +475,7 @@ func (a *AutoRenewer) HandleSetDNS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dnsServers, err := utils.PostPara(r, "dnsServers")
-	if err != nil {
-		dnsServers = ""
-	}
+	dnsServers, dnsServersErr := utils.PostPara(r, "dnsServers")
 
 	if !a.AcmeHandler.Database.TableExists("acme") {
 		a.AcmeHandler.Database.NewTable("acme")
@@ -486,7 +483,9 @@ func (a *AutoRenewer) HandleSetDNS(w http.ResponseWriter, r *http.Request) {
 
 	a.AcmeHandler.Database.Write("acme", filename+"_dns_provider", dnsProvider)
 	a.AcmeHandler.Database.Write("acme", filename+"_dns_credentials", dnsCredentials)
-	a.AcmeHandler.Database.Write("acme", filename+"_dns_servers", dnsServers)
+	if dnsServersErr == nil {
+		a.AcmeHandler.Database.Write("acme", filename+"_dns_servers", dnsServers)
+	}
 
 	utils.SendOK(w)
 
