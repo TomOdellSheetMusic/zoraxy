@@ -122,6 +122,12 @@
     <button class="ui basic button" onclick="window.acmeSaveRenewPolicy();">
             <i class="green save icon"></i> Save Renew Policy
     </button>
+    <h3>DNS Challenge Credentials</h3>
+    <p>Update the DNS provider credentials saved for a certificate without requesting a new certificate.</p>
+    <table class="ui very compact basic table">
+        <thead><tr><th>Certificate</th><th>Match Rule</th><th></th></tr></thead>
+        <tbody id="acmeCredentialsTableBody"></tbody>
+    </table>
     
     <br>
     <div class="ui divider"></div>
@@ -239,12 +245,34 @@
             row.append(checkboxCell);
 
             tableBody.append(row);
+
         }
 
         if (Object.keys(domainFileList).length === 0){
             tableBody.append('<tr><td colspan="3"><i class="ui green circle check icon"></i> No certificate in use</td></tr>');
         }
     }
+
+    function initDNSCredentialCertificates() {
+        $.get('/api/cert/list?date=true', function(certificates) {
+            var body = $('#acmeCredentialsTableBody').empty();
+            certificates.filter(function(cert) { return cert.UseDNS; }).forEach(function(cert) {
+                var row = $('<tr>');
+                row.append($('<td>').text(cert.Domain));
+                row.append($('<td>').text(cert.Filename));
+                var button = $('<button type="button" class="ui basic small button">').text('Update DNS Credentials');
+                button.on('click', function() {
+                    showSideWrapper('snippet/acme.html?credentialsFor=' + encodeURIComponent(cert.Filename));
+                });
+                row.append($('<td>').append(button));
+                body.append(row);
+            });
+            if (!body.children().length) body.append('<tr><td colspan="3">No DNS challenge certificates available</td></tr>');
+        }).fail(function() {
+            $('#acmeCredentialsTableBody').empty().append('<tr><td colspan="3">Unable to load certificates</td></tr>');
+        });
+    }
+    initDNSCredentialCertificates();
 
     function initAutoRenewPolicy(){
         $.get("/api/acme/autoRenew/listDomains", function(data){
