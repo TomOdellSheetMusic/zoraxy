@@ -183,10 +183,11 @@ func startupSequence() {
 
 	//Create the access controller
 	accessController, err = access.NewAccessController(&access.Options{
-		Database:           sysdb,
-		GeoDB:              geodbStore,
-		ConfigFolder:       CONF_ACCESS_RULE,
-		TrustedProxiesFile: CONF_TRUSTED_PROXIES,
+		Database:              sysdb,
+		GeoDB:                 geodbStore,
+		ConfigFolder:          CONF_ACCESS_RULE,
+		TrustedProxiesFile:    CONF_TRUSTED_PROXIES,
+		DisablePublicIPLookup: *disableStartupLookups,
 	})
 	if err != nil {
 		panic(err)
@@ -423,14 +424,16 @@ func startupSequence() {
 	eventsystem.InitEventSystem(SystemWideLogger)
 
 	//Sync latest plugin list from the plugin store
-	go func() {
-		err = pluginManager.UpdateDownloadablePluginList()
-		if err != nil {
-			SystemWideLogger.PrintAndLog("plugin-manager", "Failed to sync plugin list from plugin store", err)
-		} else {
-			SystemWideLogger.PrintAndLog("plugin-manager", "Plugin list synced from plugin store", nil)
-		}
-	}()
+	if !*disableStartupLookups {
+		go func() {
+			err = pluginManager.UpdateDownloadablePluginList()
+			if err != nil {
+				SystemWideLogger.PrintAndLog("plugin-manager", "Failed to sync plugin list from plugin store", err)
+			} else {
+				SystemWideLogger.PrintAndLog("plugin-manager", "Plugin list synced from plugin store", nil)
+			}
+		}()
+	}
 
 	err = pluginManager.LoadPluginsFromDisk()
 	if err != nil {

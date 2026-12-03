@@ -116,6 +116,9 @@ func NewAccessController(options *Options) (*Controller, error) {
 		options.PublicIpCheckInterval = 12 * 60 * 60 //12 hours
 	}
 	thisController.ServerPublicIP = "127.0.0.1"
+	if options.DisablePublicIPLookup {
+		return &thisController, nil
+	}
 	go func() {
 		err = thisController.UpdatePublicIP()
 		if err != nil {

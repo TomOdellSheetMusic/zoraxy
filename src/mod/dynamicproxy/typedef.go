@@ -28,6 +28,7 @@ import (
 	"imuslab.com/zoraxy/mod/dynamicproxy/permissionpolicy"
 	"imuslab.com/zoraxy/mod/dynamicproxy/redirection"
 	"imuslab.com/zoraxy/mod/dynamicproxy/rewrite"
+	"imuslab.com/zoraxy/mod/dynamicproxy/waf"
 	"imuslab.com/zoraxy/mod/geodb"
 	"imuslab.com/zoraxy/mod/info/logger"
 	"imuslab.com/zoraxy/mod/plugins"
@@ -70,16 +71,17 @@ func (p TlsCipherProfile) IsValid() bool {
 /* Router Object Options */
 type RouterOption struct {
 	/* Basic Settings */
-	HostUUID           string //The UUID of Zoraxy, use for heading mod
-	HostVersion        string //The version of Zoraxy, use for heading mod
-	Port               int    //Incoming port
-	UseTls             bool   //Use TLS to serve incoming requsts
-	MinTLSVersion      uint16 //Minimum TLS version
+	HostUUID           string           //The UUID of Zoraxy, use for heading mod
+	HostVersion        string           //The version of Zoraxy, use for heading mod
+	Port               int              //Incoming port
+	BindAddress        string           //Main TCP listener IP; empty listens on all interfaces.
+	UseTls             bool             //Use TLS to serve incoming requsts
+	MinTLSVersion      uint16           //Minimum TLS version
 	TlsCipherProfile   TlsCipherProfile //TLS cipher profile (see TlsCipherProfile enum and tlscipherprofile.go)
-	NoCache            bool   //Force set Cache-Control: no-store
-	ListenOnPort80     bool   //Enable port 80 http listener
-	ForceHttpsRedirect bool   //Force redirection of http to https endpoint
-	UseProxyProtocol   bool   //Enable PROXY protocol v1/v2 support for TLS listener
+	NoCache            bool             //Force set Cache-Control: no-store
+	ListenOnPort80     bool             //Enable port 80 http listener
+	ForceHttpsRedirect bool             //Force redirection of http to https endpoint
+	UseProxyProtocol   bool             //Enable PROXY protocol v1/v2 support for TLS listener
 
 	/* Routing Service Managers */
 	TlsManager         *tlscert.Manager          //TLS manager for serving SAN certificates
@@ -103,7 +105,7 @@ type RouterOption struct {
 	H2MaxUploadBufferPerStream     int32  //HTTP/2 max upload buffer per stream in bytes (0 = Go default)
 
 	/* HTTP/3 (QUIC) */
-	EnableH3              bool   //Enable HTTP/3 (QUIC) listener alongside HTTP/1.1+2 (requires TLS; DB-persisted, runtime-toggleable)
+	EnableH3               bool   //Enable HTTP/3 (QUIC) listener alongside HTTP/1.1+2 (requires TLS; DB-persisted, runtime-toggleable)
 	H3MaxConcurrentStreams uint32 //HTTP/3 max concurrent streams per connection (0 = quic-go default)
 
 	/* Authentication Providers */
@@ -130,8 +132,8 @@ type Router struct {
 	routingRules []*RoutingRule            //Special routing rules, handle high priority routing like ACME request handling
 	restarting   bool                      //If the router is restarting
 
-	h3Server *http3.Server   //HTTP/3 (QUIC) server, nil when disabled
-	h3Conn   net.PacketConn  //UDP connection serving the HTTP/3 listener; closed on shutdown
+	h3Server *http3.Server  //HTTP/3 (QUIC) server, nil when disabled
+	h3Conn   net.PacketConn //UDP connection serving the HTTP/3 listener; closed on shutdown
 
 	tlsListener      net.Listener //TLS listener, handle SNI routing
 	tlsBehaviorMutex sync.RWMutex //Mutex for tlsBehavior map
@@ -314,9 +316,12 @@ type ProxyEndpoint struct {
 	DisableStatisticCollection bool   //Disable statistic collection for this endpoint
 
 	//Exploit Detection
-	BlockCommonExploits bool //Enable blocking of common exploits (SQLi, XSS, etc.)
-	BlockAICrawlers     bool //Enable blocking of AI crawlers and bots
-	MitigationAction    int  //Action to take when exploit/crawler detected (0=404, 1=403, 2=400, 3=Drop, 4=Delay, 5=Captcha)
+	BlockCommonExploits bool  //Enable blocking of common exploits (SQLi, XSS, etc.)
+	BlockAICrawlers     bool  //Enable blocking of AI crawlers and bots
+	MitigationAction    int   //Action to take when exploit/crawler detected (0=404, 1=403, 2=400, 3=Drop, 4=Delay, 5=Captcha)
+	WAFDetectionOnly    bool  // Experimental CRS request inspection, disabled by default.
+	WAFBlocking         bool  // Enable disruptive CRS actions for this route.
+	WAFExcludedRuleIDs  []int // Route-wide exclusions; keep as narrow as possible.
 
 	// Chunked Transfer Encoding
 	DisableChunkedTransferEncoding bool //Disable chunked transfer encoding for this endpoint
@@ -330,9 +335,10 @@ type ProxyEndpoint struct {
 	DefaultSiteValue  string //Fallback routing target, optional
 
 	//Internal Logic Elements
-	parent   *Router            `json:"-"` //Parent router, excluded from JSON
-	detector *exploits.Detector `json:"-"` //Exploit detector instance, excluded from JSON
-	Tags     []string           // Tags for the proxy endpoint
+	parent    *Router            `json:"-"` //Parent router, excluded from JSON
+	detector  *exploits.Detector `json:"-"` //Exploit detector instance, excluded from JSON
+	wafEngine *waf.Engine        `json:"-"`
+	Tags      []string           // Tags for the proxy endpoint
 }
 
 /*

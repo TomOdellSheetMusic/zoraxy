@@ -244,6 +244,12 @@
 
     <button class="ui icon right floated basic button" onclick="listProxyEndpoints();"><i class="green refresh icon"></i> Refresh</button>
     <br><br>
+    <div class="ui segment">
+        <h3>WAF security events</h3>
+        <p>Recent detections and blocks across proxy routes. Events are kept in memory and reset on route reload or restart.</p>
+        <button type="button" class="ui basic button" onclick="loadAllWAFEvents()">Refresh WAF overview</button>
+        <div id="allWAFEvents" style="overflow:auto;"></div>
+    </div>
 </div>
 
 <!-- Modal for editing a HTTP Proxy Rule -->
@@ -569,6 +575,15 @@
                             <label><b>Exploits Prevention</b></label>
                             <br>
                             <div class="ui checkbox" style="margin-top: 0.4em;">
+                                <input type="checkbox" class="WAFDetectionOnly">
+                                <label>Enable Coraza CRS (experimental)<br><small>Detection-only unless blocking is enabled. Large, streaming, and most upload bodies are not inspected.</small></label>
+                            </div>
+                            <div class="ui checkbox"><input type="checkbox" class="WAFBlocking"><label>Block when CRS triggers (experimental)</label></div>
+                            <div class="field"><label>Excluded CRS rule IDs for this route (comma-separated)</label><input class="WAFExcludedRuleIDs" placeholder="e.g. 942100"><small>Exclusions disable each rule for the entire route.</small></div>
+                            <button type="button" class="ui basic compact button WAFEventsButton">Show recent WAF events</button>
+                            <div class="WAFEvents" style="display:none; overflow:auto;"></div>
+                            <br>
+                            <div class="ui checkbox" style="margin-top: 0.4em;">
                                 <input type="checkbox" class="BlockCommonExploits">
                                 <label>Block Common Exploits<br>
                                     <small>Detect and block common exploit payloads (SQLi, XSS, path traversal, etc.)</small>
@@ -768,6 +783,23 @@
         // Return a placeholder that will be filled by resolveAccessRuleNameOnHostRPlist
         let accessRuleID = subd.AccessFilterUUID || "default";
         return `<span class="accessRuleNameInTable" ruleid="${accessRuleID}"></span>`;
+    }
+
+    function loadAllWAFEvents() {
+        const result = $('#allWAFEvents').empty().text('Loading…');
+        $.getJSON('/api/proxy/waf/events', function(data) {
+            result.empty();
+            result.append($('<p>').text('Showing ' + data.events.length + ' of ' + data.total + ' retained events. Top IP counts are rule matches, not requests.'));
+            result.append($('<p>').text('Top IPs: ' + (data.top_ips.length ? data.top_ips.map(x => x.ip + ' (' + x.count + ')').join(', ') : 'None')));
+            if (!data.events.length) { result.append($('<p>').text('No WAF events yet.')); return; }
+            const table = $('<table class="ui compact celled table">');
+            const header = $('<tr>'); ['Time', 'Client IP', 'Route', 'Rule', 'Reason', 'Blocked', 'Body inspected'].forEach(x => header.append($('<th>').text(x)));
+            table.append($('<thead>').append(header));
+            const body = $('<tbody>'); data.events.slice().reverse().forEach(e => {
+                const row = $('<tr>'); [e.time, e.client_ip, e.route, e.rule_id || '—', e.reason, e.blocked ? 'Yes' : 'No', e.body_inspected ? 'Yes' : 'No'].forEach(v => row.append($('<td>').text(v))); body.append(row);
+            });
+            result.append(table.append(body));
+        }).fail(function() { result.text('Could not load WAF events.'); });
     }
 
     /* List all proxy endpoints */
@@ -1177,6 +1209,9 @@
         let disableLogging = $(editor).find(".DisableLogging")[0].checked;
         let disableStatisticCollection = $(editor).find(".DisableStatisticCollection")[0].checked;
         let blockCommonExploits = $(editor).find(".BlockCommonExploits")[0].checked;
+        let wafDetectionOnly = $(editor).find(".WAFDetectionOnly")[0].checked;
+        let wafBlocking = $(editor).find(".WAFBlocking")[0].checked;
+        let wafExcludedRuleIDs = $(editor).find(".WAFExcludedRuleIDs").val();
         let blockAICrawlers = $(editor).find(".BlockAICrawlers")[0].checked;
         let mitigationAction = $(editor).find(".mitigationActionDropdown").dropdown("get value");
 
@@ -1217,6 +1252,9 @@
                 "dLogging": disableLogging,
                 "dStatisticCollection": disableStatisticCollection,
                 "blockCommonExploits": blockCommonExploits,
+                "wafDetectionOnly": wafDetectionOnly,
+                "wafBlocking": wafBlocking,
+                "wafExcludedRuleIDs": wafExcludedRuleIDs,
                 "blockAICrawlers": blockAICrawlers,
                 "mitigationAction": mitigationAction,
                 "ratenum" :rateLimit,
@@ -1709,6 +1747,22 @@
         // Exploit Detection
         editor.find(".BlockCommonExploits").off('change');
         editor.find(".BlockCommonExploits").prop("checked", subd.BlockCommonExploits || false);
+        editor.find(".WAFDetectionOnly").prop("checked", subd.WAFDetectionOnly || false);
+        editor.find(".WAFDetectionOnly").off('change').on('change', function() { saveProxyInlineEdit(uuid); });
+        editor.find(".WAFBlocking").prop('checked', subd.WAFBlocking || false).off('change').on('change', function() { saveProxyInlineEdit(uuid); });
+        editor.find(".WAFExcludedRuleIDs").val((subd.WAFExcludedRuleIDs || []).join(', ')).off('change').on('change', function() { saveProxyInlineEdit(uuid); });
+        editor.find(".WAFEventsButton").off('click').on('click', function() {
+            let result = editor.find(".WAFEvents").empty().show();
+            $.getJSON('/api/proxy/waf/events', {route: uuid}, function(data) {
+                result.append($('<p>').text('Recent rule matches: ' + data.events.length + '. Counts are rule matches, not requests. Events are kept in memory only.'));
+                result.append($('<p>').text('Top IPs: ' + data.top_ips.map(x => x.ip + ' (' + x.count + ')').join(', ')));
+                let table = $('<table class="ui compact celled table">');
+                table.append($('<thead>').append($('<tr>').append($('<th>').text('Time'), $('<th>').text('Client IP'), $('<th>').text('Rule'), $('<th>').text('Reason'), $('<th>').text('Blocked'), $('<th>').text('Body inspected'))));
+                let body = $('<tbody>'); data.events.slice().reverse().forEach(e => {
+                    let row = $('<tr>'); [e.time, e.client_ip, e.rule_id, e.reason, e.blocked ? 'Yes' : 'No', e.body_inspected ? 'Yes' : 'No'].forEach(v => row.append($('<td>').text(v))); body.append(row);
+                }); table.append(body); result.append(table);
+            }).fail(function() { result.text('Could not load WAF events.'); });
+        });
         editor.find(".BlockCommonExploits").on("change", function() {
             saveProxyInlineEdit(uuid);
         });
@@ -2240,6 +2294,7 @@
     // Initialize the proxy list on page load
     $(document).ready(function() {
         listProxyEndpoints(false);
+        loadAllWAFEvents();
 
         // Event listener for clicking on tags
         $(document).on('click', '.tag-select', function() {

@@ -19,6 +19,7 @@ type Options struct {
 
 	/* Public IP monitoring */
 	PublicIpCheckInterval int64 //in Seconds
+	DisablePublicIPLookup bool  // Do not contact the public IP lookup service.
 }
 
 type AccessRule struct {
@@ -54,6 +55,6 @@ type Controller struct {
 	//Internal
 	publicIpTicker     *time.Ticker
 	publicIpTickerStop chan bool
-	trustedCIDRs       []*net.IPNet   // Pre-parsed CIDR entries for fast lookup
-	trustedCIDRMu      sync.RWMutex   // Protects trustedCIDRs
+	trustedCIDRs       []*net.IPNet // Pre-parsed CIDR entries for fast lookup
+	trustedCIDRMu      sync.RWMutex // Protects trustedCIDRs
 }

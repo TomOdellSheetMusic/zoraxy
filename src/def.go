@@ -73,6 +73,7 @@ var (
 	runningInDocker            = flag.Bool("docker", false, "Run Zoraxy in docker compatibility mode")
 	enableHighSpeedGeoIPLookup = flag.Bool("fastgeoip", true, "Enable high speed geoip lookup, disable this if you are using a very small memory footprint device")
 	enableAutoUpdate           = flag.Bool("cfgupgrade", true, "Enable auto config upgrade if breaking change is detected")
+	disableStartupLookups      = flag.Bool("disable-startup-lookups", false, "Disable public IP and plugin catalogue lookups at startup")
 
 	/* Acme Configuration Flags */
 	acmeAutoRenewInterval = flag.Int("autorenew", 86400, "ACME auto TLS/SSL certificate renew check interval (seconds)")
@@ -89,6 +90,7 @@ var (
 
 	/* Default Configuration Flags */
 	defaultInboundPort          = flag.Int("default_inbound_port", 443, "Default web server listening port")
+	defaultInboundBind          = flag.String("inbound_bind", "", "Main TCP proxy bind IP (default all interfaces; port 80 and HTTP/3 are separate)")
 	defaultEnableInboundTraffic = flag.Bool("default_inbound_enabled", true, "If web server is enabled by default")
 
 	/* Proxy Timeout Configuration Flags */

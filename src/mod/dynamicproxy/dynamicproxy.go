@@ -233,7 +233,7 @@ func (router *Router) StartProxyService() error {
 	}
 	if router.Option.UseTls {
 		router.server = &http.Server{
-			Addr:      ":" + strconv.Itoa(router.Option.Port),
+			Addr:      net.JoinHostPort(router.Option.BindAddress, strconv.Itoa(router.Option.Port)),
 			Handler:   router.mux,
 			TLSConfig: config,
 			// ReadHeaderTimeout bounds the slowloris window without affecting
@@ -381,7 +381,7 @@ func (router *Router) StartProxyService() error {
 			router.Option.Logger.PrintAndLog("dprouter", "HTTP/3 (QUIC) requires TLS; skipping QUIC listener in plain HTTP mode", nil)
 		}
 		router.server = &http.Server{
-			Addr:    ":" + strconv.Itoa(router.Option.Port),
+			Addr:    net.JoinHostPort(router.Option.BindAddress, strconv.Itoa(router.Option.Port)),
 			Handler: router.mux,
 			// See TLS branch above for rationale.
 			ReadHeaderTimeout: time.Duration(router.Option.ReadHeaderTimeout) * time.Second,
@@ -434,6 +434,9 @@ func (router *Router) handleNonTLSRequest(w http.ResponseWriter, r *http.Request
 	//Validate authentication using all configured auth methods (Basic, ForwardAuth, OAuth2, ZorxAuth)
 	proxyHandler := router.mux.(*ProxyHandler)
 	if handleAuthProviderRouting(sep, w, r, proxyHandler) {
+		return
+	}
+	if !proxyHandler.inspectWAF(w, r, sep) {
 		return
 	}
 

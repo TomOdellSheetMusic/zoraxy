@@ -9,6 +9,7 @@ import (
 
 	"imuslab.com/zoraxy/mod/dynamicproxy/dpcore"
 	"imuslab.com/zoraxy/mod/dynamicproxy/exploits"
+	"imuslab.com/zoraxy/mod/dynamicproxy/waf"
 	"imuslab.com/zoraxy/mod/utils"
 )
 
@@ -21,6 +22,15 @@ import (
 
 // Prepare proxy route generate a proxy handler service object for your endpoint
 func (router *Router) PrepareProxyRoute(endpoint *ProxyEndpoint) (*ProxyEndpoint, error) {
+	if endpoint.WAFDetectionOnly {
+		engine, err := waf.New(waf.Config{Blocking: endpoint.WAFBlocking, ExcludedRuleIDs: endpoint.WAFExcludedRuleIDs})
+		if err != nil {
+			return nil, err
+		}
+		endpoint.wafEngine = engine
+	} else {
+		endpoint.wafEngine = nil
+	}
 	for _, thisOrigin := range endpoint.ActiveOrigins {
 		//Create the proxy routing handler
 		err := thisOrigin.StartProxy(endpoint.upstreamTLSServerName())

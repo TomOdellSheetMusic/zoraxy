@@ -210,6 +210,7 @@ func ReverseProxyInit() {
 		HostUUID:           nodeUUID,
 		HostVersion:        SYSTEM_VERSION,
 		Port:               inboundPort,
+		BindAddress:        *defaultInboundBind,
 		UseTls:             useTls,
 		MinTLSVersion:      minTlsVersionStringToUint16(minTLSVersion),
 		TlsCipherProfile:   tlsCipherProfile,
@@ -483,6 +484,13 @@ func ReverseProxyHandleAddEndpoint(w http.ResponseWriter, r *http.Request) {
 
 	// Exploit prevention settings
 	blockCommonExploits, _ := utils.PostBool(r, "blockCommonExploits")
+	wafDetectionOnly, _ := utils.PostBool(r, "wafDetectionOnly")
+	wafBlocking, _ := utils.PostBool(r, "wafBlocking")
+	wafExcluded, err := parseWAFExcludedRules(r)
+	if err != nil {
+		utils.SendErrorResponse(w, err.Error())
+		return
+	}
 	blockAICrawlers, _ := utils.PostBool(r, "blockAICrawlers")
 	mitigationActionStr, _ := utils.PostPara(r, "mitigationAction")
 	mitigationAction := 0
@@ -592,6 +600,9 @@ func ReverseProxyHandleAddEndpoint(w http.ResponseWriter, r *http.Request) {
 
 			// Security and Exploit Prevention
 			BlockCommonExploits: blockCommonExploits,
+			WAFDetectionOnly:    wafDetectionOnly,
+			WAFBlocking:         wafBlocking,
+			WAFExcludedRuleIDs:  wafExcluded,
 			BlockAICrawlers:     blockAICrawlers,
 			MitigationAction:    mitigationAction,
 
@@ -779,6 +790,13 @@ func ReverseProxyHandleEditEndpoint(w http.ResponseWriter, r *http.Request) {
 
 	// Exploit Detection
 	blockCommonExploits, _ := utils.PostBool(r, "blockCommonExploits")
+	wafDetectionOnly, _ := utils.PostBool(r, "wafDetectionOnly")
+	wafBlocking, _ := utils.PostBool(r, "wafBlocking")
+	wafExcluded, err := parseWAFExcludedRules(r)
+	if err != nil {
+		utils.SendErrorResponse(w, err.Error())
+		return
+	}
 	blockAICrawlers, _ := utils.PostBool(r, "blockAICrawlers")
 	mitigationActionStr, _ := utils.PostPara(r, "mitigationAction")
 	mitigationAction := 0
@@ -845,6 +863,9 @@ func ReverseProxyHandleEditEndpoint(w http.ResponseWriter, r *http.Request) {
 	newProxyEndpoint.DisableLogging = disableLogging
 	newProxyEndpoint.DisableStatisticCollection = disableStatisticCollection
 	newProxyEndpoint.BlockCommonExploits = blockCommonExploits
+	newProxyEndpoint.WAFDetectionOnly = wafDetectionOnly
+	newProxyEndpoint.WAFBlocking = wafBlocking
+	newProxyEndpoint.WAFExcludedRuleIDs = wafExcluded
 	newProxyEndpoint.BlockAICrawlers = blockAICrawlers
 	newProxyEndpoint.MitigationAction = mitigationAction
 	newProxyEndpoint.Tags = tags

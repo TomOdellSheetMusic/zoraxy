@@ -1,0 +1,36 @@
+package dynamicproxy
+
+import (
+	"imuslab.com/zoraxy/mod/dynamicproxy/waf"
+	"net/http"
+)
+
+// WAFEvents returns a snapshot without request bodies, headers or URLs.
+func (endpoint *ProxyEndpoint) WAFEvents() []waf.Event {
+	if endpoint.wafEngine == nil {
+		return []waf.Event{}
+	}
+	return endpoint.wafEngine.Events()
+}
+
+// inspectWAF runs after authentication and before forwarding. It is experimental
+// and only available for explicitly enabled host routes.
+func (h *ProxyHandler) inspectWAF(w http.ResponseWriter, r *http.Request, endpoint *ProxyEndpoint) bool {
+	if !endpoint.WAFDetectionOnly {
+		return true
+	}
+	if endpoint.wafEngine == nil {
+		http.Error(w, "WAF unavailable", http.StatusServiceUnavailable)
+		return false
+	}
+	blocked, err := endpoint.wafEngine.Inspect(r, h.Parent.GetClientIPForEndpoint(r, endpoint), endpoint.RootOrMatchingDomain)
+	if err != nil {
+		http.Error(w, "WAF inspection failed", http.StatusServiceUnavailable)
+		return false
+	}
+	if blocked {
+		http.Error(w, "Forbidden", http.StatusForbidden)
+		return false
+	}
+	return true
+}
