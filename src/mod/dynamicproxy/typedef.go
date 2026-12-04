@@ -8,7 +8,6 @@ package dynamicproxy
 	If you are looking for the default object initailization, please refer to default.go
 */
 import (
-	_ "embed"
 	"net"
 	"net/http"
 	"strings"
@@ -23,6 +22,7 @@ import (
 	"imuslab.com/zoraxy/mod/auth/sso/forward"
 	"imuslab.com/zoraxy/mod/dynamicproxy/captcha"
 	"imuslab.com/zoraxy/mod/dynamicproxy/dpcore"
+	"imuslab.com/zoraxy/mod/dynamicproxy/errorpage"
 	"imuslab.com/zoraxy/mod/dynamicproxy/exploits"
 	"imuslab.com/zoraxy/mod/dynamicproxy/loadbalance"
 	"imuslab.com/zoraxy/mod/dynamicproxy/permissionpolicy"
@@ -31,6 +31,7 @@ import (
 	"imuslab.com/zoraxy/mod/dynamicproxy/waf"
 	"imuslab.com/zoraxy/mod/geodb"
 	"imuslab.com/zoraxy/mod/info/logger"
+	"imuslab.com/zoraxy/mod/mtls"
 	"imuslab.com/zoraxy/mod/plugins"
 	"imuslab.com/zoraxy/mod/statistic"
 	"imuslab.com/zoraxy/mod/tlscert"
@@ -85,11 +86,13 @@ type RouterOption struct {
 
 	/* Routing Service Managers */
 	TlsManager         *tlscert.Manager          //TLS manager for serving SAN certificates
+	MTLSManager        *mtls.Manager             //Client CA store for mTLS enabled hosts, mTLS is unavailable if nil
 	RedirectRuleTable  *redirection.RuleTable    //Redirection rules handler and table
 	GeodbStore         *geodb.Store              //GeoIP resolver
 	AccessController   *access.Controller        //Blacklist / whitelist controller
 	StatisticCollector *statistic.Collector      //Statistic collector for storing stats on incoming visitors
 	WebDirectory       string                    //The static web server directory containing the templates folder
+	ErrorPageManager   *errorpage.Manager        //Error page template manager, serve built-in pages if nil
 	LoadBalancer       *loadbalance.RouteManager //Load balancer that handle load balancing of proxy target
 	PluginManager      *plugins.Manager          //Plugin manager for handling plugin routing
 
@@ -200,6 +203,8 @@ type VirtualDirectoryEndpoint struct {
 	RequireTLS          bool                 //Target domain require TLS
 	SkipCertValidations bool                 //Set to true to accept self signed certs
 	Disabled            bool                 //If the rule is enabled
+	BlockAccess         bool                 //Block requests to this path with an error page instead of proxying, Domain is ignored
+	BlockStatusCode     int                  //Status code to respond when BlockAccess is set, see GetBlockStatusCode
 	proxy               *dpcore.ReverseProxy `json:"-"`
 	parent              *ProxyEndpoint       `json:"-"`
 }
@@ -290,8 +295,9 @@ type ProxyEndpoint struct {
 
 	//Websocket auto proxy
 	DisableWebSocket               bool  //Block all WebSocket upgrade requests with an HTTP error response
-	WebsocketTimeout               int64 //Websocket connection timeout in seconds, set to 0 for using default 300 seconds
-	EnableTimeoutRefreshOnActivity bool  //Refresh websocket connection deadline on activity, requires websocket timeout to be set
+	WebsocketTimeout               int64 //Websocket connection timeout in seconds, its meaning depends on EnableTimeoutRefreshOnActivity
+	EnableTimeoutRefreshOnActivity bool  //true: idle timeout, 0 means 300 seconds. false: max connection lifetime, 0 means no limit
+	EnableWebsocketRawForwarding   bool  //Tunnel websocket bytes as-is after the handshake, keeping the original framing (disabled by default)
 
 	//Custom Headers
 	HeaderRewriteRules           *HeaderRewriteRules
@@ -311,9 +317,16 @@ type ProxyEndpoint struct {
 	//Uptime Monitor
 	DisableUptimeMonitor       bool   //Disable uptime monitor for this endpoint
 	UptimeMonitorURI           string //Optional URI path used by the uptime monitor health check (e.g. "/identity", "/healthz"). Empty = default "/"
+	UptimeMonitorMethod        string //HTTP method used by the uptime monitor (GET, HEAD, OPTIONS). Empty = GET
+	UptimeMonitorInterval      int    //Check interval in seconds. 0 = use the system default
+	UptimeMonitorMaxRecords    int    //Max number of uptime records kept. 0 = use the system default
 	DisableAutoFallback        bool   //Disable automatic fallback when uptime monitor detects an upstream is down (continue monitoring but don't auto-disable upstream)
 	DisableLogging             bool   //Disable logging of reverse proxy requests
+	DisableErrorRequestLogging bool   //Disable logging of requests rejected or failed by Zoraxy (e.g. blocked by access rules), no effect if DisableLogging is set
+	DisableSuccRequestLogging  bool   //Disable logging of requests served by the upstream, no effect if DisableLogging is set
 	DisableStatisticCollection bool   //Disable statistic collection for this endpoint
+	DisableErrorStatistic      bool   //Exclude requests rejected or failed by Zoraxy from statistic, no effect if DisableStatisticCollection is set
+	DisableSuccStatistic       bool   //Exclude requests served by the upstream from statistic, no effect if DisableStatisticCollection is set
 
 	//Exploit Detection
 	BlockCommonExploits bool                //Enable blocking of common exploits (SQLi, XSS, etc.)
@@ -325,6 +338,9 @@ type ProxyEndpoint struct {
 	WAFExcludedRuleIDs  []int               // Route-wide exclusions; keep as narrow as possible.
 	WAFExclusionPreset  string              // Optional route-wide official CRS application plugin.
 	WAFPathExclusions   []waf.PathExclusion // Exact-path rule exclusions.
+
+	//Allowed HTTP Methods
+	AllowedMethods []HTTPMethod //HTTP methods accepted by this endpoint, other methods get a 405 response. Empty to allow all methods
 
 	// Chunked Transfer Encoding
 	DisableChunkedTransferEncoding bool //Disable chunked transfer encoding for this endpoint
@@ -361,41 +377,6 @@ const (
 
 	DefaultSite_TeaPot = 418 //I'm a teapot
 )
-
-/*
-Web Templates
-*/
-var (
-	//go:embed templates/forbidden.html
-	page_forbidden []byte
-	//go:embed templates/hosterror.html
-	page_hosterror []byte
-	//go:embed templates/rperror.html
-	page_rperror []byte
-)
-
-// ErrorTemplateType defines the type of error template to serve
-type ErrorTemplateType int
-
-const (
-	ErrorTemplateForbidden ErrorTemplateType = iota
-	ErrorTemplateHostError
-	ErrorTemplateRPError
-)
-
-// getTemplateContent returns the embedded content and filename for a given template type
-func (e ErrorTemplateType) getTemplateContent() ([]byte, string) {
-	switch e {
-	case ErrorTemplateForbidden:
-		return page_forbidden, "forbidden.html"
-	case ErrorTemplateHostError:
-		return page_hosterror, "hosterror.html"
-	case ErrorTemplateRPError:
-		return page_rperror, "rperror.html"
-	default:
-		return page_rperror, "rperror.html"
-	}
-}
 
 // isWebSocketRequest checks if the incoming HTTP request is a WebSocket upgrade request
 func isWebSocketRequest(r *http.Request) bool {

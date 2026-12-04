@@ -41,3 +41,39 @@ func TestPayloadBandwidthCountsProxyBodies(t *testing.T) {
 		t.Fatalf("got upload=%d download=%d", upload.Load(), download.Load())
 	}
 }
+
+func TestPayloadBandwidthCountsUnknownLengthBodyOnce(t *testing.T) {
+	const body = "streamed request body"
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got, err := io.ReadAll(r.Body)
+		if err != nil || string(got) != body {
+			t.Errorf("upstream body = %q, err = %v", got, err)
+		}
+	}))
+	defer upstream.Close()
+	target, _ := url.Parse(upstream.URL)
+	proxy := dpcore.NewDynamicProxyCore(target, "", &dpcore.DpcoreOptions{})
+	var upload atomic.Int64
+	front := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		proxy.ServeHTTP(w, r, &dpcore.ResponseRewriteRuleSet{ProxyDomain: target.Host, OriginalHost: r.Host, CountPayload: func(up bool, n int) {
+			if up {
+				upload.Add(int64(n))
+			}
+		}})
+	}))
+	defer front.Close()
+	req, err := http.NewRequest(http.MethodPost, front.URL, io.NopCloser(strings.NewReader(body)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.ContentLength = -1
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, resp.Body)
+	resp.Body.Close()
+	if got := upload.Load(); got != int64(len(body)) {
+		t.Fatalf("upload count = %d, want %d", got, len(body))
+	}
+}

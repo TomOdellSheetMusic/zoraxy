@@ -221,10 +221,12 @@ func ReverseProxyInit() {
 		UseProxyProtocol:   useProxyProtocol,
 		/* Routing Service Managers */
 		TlsManager:          tlsCertManager,
+		MTLSManager:         mtlsManager,
 		RedirectRuleTable:   redirectTable,
 		GeodbStore:          geodbStore,
 		StatisticCollector:  statisticCollector,
 		WebDirectory:        *path_webserver,
+		ErrorPageManager:    errorPageManager,
 		AccessController:    accessController,
 		ForwardAuthRouter:   forwardAuthRouter,
 		OAuth2Router:        oauth2Router,
@@ -344,6 +346,38 @@ func ReverseProxyHandleOnOff(w http.ResponseWriter, r *http.Request) {
 	utils.SendOK(w)
 }
 
+// parseUptimeAdvancedParams reads the optional uptime monitor method, interval (seconds)
+// and max record count from the request. Invalid values fall back to defaults (empty / 0).
+func parseUptimeAdvancedParams(r *http.Request) (string, int, int) {
+	method, _ := utils.PostPara(r, "utmMethod")
+	method = strings.ToUpper(strings.TrimSpace(method))
+	if method != "HEAD" && method != "OPTIONS" {
+		method = "GET"
+	}
+	interval := 0
+	if v, _ := utils.PostPara(r, "utmInterval"); v != "" {
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
+			interval = n
+			if interval < 10 {
+				interval = 10
+			}
+			if interval > 86400 {
+				interval = 86400
+			}
+		}
+	}
+	maxRecords := 0
+	if v, _ := utils.PostPara(r, "utmMaxRecords"); v != "" {
+		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n > 0 {
+			maxRecords = n
+			if maxRecords > 10000 {
+				maxRecords = 10000
+			}
+		}
+	}
+	return method, interval, maxRecords
+}
+
 func ReverseProxyHandleAddEndpoint(w http.ResponseWriter, r *http.Request) {
 	eptype, err := utils.PostPara(r, "type") //Support root and host
 	if err != nil {
@@ -381,6 +415,7 @@ func ReverseProxyHandleAddEndpoint(w http.ResponseWriter, r *http.Request) {
 	// Custom URI used by the uptime monitor health check (optional)
 	utmURI, _ := utils.PostPara(r, "utmURI")
 	utmURI = strings.TrimSpace(utmURI)
+	utmMethod, utmInterval, utmMaxRecords := parseUptimeAdvancedParams(r)
 
 	// Disable logging?
 	disableLog, _ := utils.PostBool(r, "disableLog")
@@ -509,6 +544,14 @@ func ReverseProxyHandleAddEndpoint(w http.ResponseWriter, r *http.Request) {
 		mitigationAction, _ = strconv.Atoi(mitigationActionStr)
 	}
 
+	// Allowed HTTP methods, empty to allow all methods
+	allowedMethodsStr, _ := utils.PostPara(r, "allowedMethods")
+	allowedMethods, err := dynamicproxy.ParseAllowedMethods(allowedMethodsStr)
+	if err != nil {
+		utils.SendErrorResponse(w, err.Error())
+		return
+	}
+
 	// WebSocket options
 	disableWebSocket, _ := utils.PostBool(r, "disableWebSocket")
 	websocketTimeoutStr, _ := utils.PostPara(r, "websocketTimeout")
@@ -516,7 +559,11 @@ func ReverseProxyHandleAddEndpoint(w http.ResponseWriter, r *http.Request) {
 	if websocketTimeout < 0 {
 		websocketTimeout = 0
 	}
-	enableTimeoutRefreshOnActivity, _ := utils.PostBool(r, "enableTimeoutRefreshOnActivity")
+	// Refresh timeout on activity is on for new rules unless explicitly turned off
+	enableTimeoutRefreshOnActivity := true
+	if value, err := utils.PostBool(r, "enableTimeoutRefreshOnActivity"); err == nil {
+		enableTimeoutRefreshOnActivity = value
+	}
 
 	var proxyEndpointCreated *dynamicproxy.ProxyEndpoint
 	switch eptype {
@@ -602,9 +649,12 @@ func ReverseProxyHandleAddEndpoint(w http.ResponseWriter, r *http.Request) {
 
 			Tags: tags,
 			// Uptime Monitor
-			DisableUptimeMonitor: !enableUtm,
-			UptimeMonitorURI:     utmURI,
-			DisableAutoFallback:  false, // Default to false for new endpoints
+			DisableUptimeMonitor:    !enableUtm,
+			UptimeMonitorURI:        utmURI,
+			UptimeMonitorMethod:     utmMethod,
+			UptimeMonitorInterval:   utmInterval,
+			UptimeMonitorMaxRecords: utmMaxRecords,
+			DisableAutoFallback:     false, // Default to false for new endpoints
 
 			// Logger
 			DisableLogging: disableLog,
@@ -618,6 +668,7 @@ func ReverseProxyHandleAddEndpoint(w http.ResponseWriter, r *http.Request) {
 			WAFPathExclusions:   wafPaths,
 			BlockAICrawlers:     blockAICrawlers,
 			MitigationAction:    mitigationAction,
+			AllowedMethods:      allowedMethods,
 
 			// WebSocket Options
 			DisableWebSocket:               disableWebSocket,
@@ -744,6 +795,7 @@ func ReverseProxyHandleEditEndpoint(w http.ResponseWriter, r *http.Request) {
 	// Custom URI used by the uptime monitor health check (optional)
 	utmURI, _ := utils.PostPara(r, "utmURI")
 	utmURI = strings.TrimSpace(utmURI)
+	utmMethod, utmInterval, utmMaxRecords := parseUptimeAdvancedParams(r)
 
 	// Auth Provider
 	authProviderTypeStr, _ := utils.PostPara(r, "authprovider")
@@ -798,12 +850,17 @@ func ReverseProxyHandleEditEndpoint(w http.ResponseWriter, r *http.Request) {
 		websocketTimeout = 0
 	}
 	enableTimeoutRefreshOnActivity, _ := utils.PostBool(r, "enableTimeoutRefreshOnActivity")
+	enableWebsocketRawForwarding, rawForwardingErr := utils.PostBool(r, "enableWebsocketRawForwarding")
 
 	// Disable logging
 	disableLogging, _ := utils.PostBool(r, "dLogging")
+	disableErrorRequestLogging, _ := utils.PostBool(r, "dErrorLogging")
+	disableSuccRequestLogging, _ := utils.PostBool(r, "dSuccLogging")
 
 	// Disable statistic collection
 	disableStatisticCollection, _ := utils.PostBool(r, "dStatisticCollection")
+	disableErrorStatistic, _ := utils.PostBool(r, "dErrorStatistic")
+	disableSuccStatistic, _ := utils.PostBool(r, "dSuccStatistic")
 
 	// Exploit Detection
 	blockCommonExploits, _ := utils.PostBool(r, "blockCommonExploits")
@@ -817,6 +874,18 @@ func ReverseProxyHandleEditEndpoint(w http.ResponseWriter, r *http.Request) {
 	mitigationAction := 0
 	if mitigationActionStr != "" {
 		mitigationAction, _ = strconv.Atoi(mitigationActionStr)
+	}
+
+	// Allowed HTTP methods, empty to allow all methods. The list is only changed when
+	// the parameter is sent, so API clients written before this option cannot clear it by accident
+	var allowedMethods []dynamicproxy.HTTPMethod
+	_, allowedMethodsSet := r.PostForm["allowedMethods"]
+	if allowedMethodsSet {
+		allowedMethods, err = dynamicproxy.ParseAllowedMethods(r.PostForm.Get("allowedMethods"))
+		if err != nil {
+			utils.SendErrorResponse(w, err.Error())
+			return
+		}
 	}
 
 	//Load the previous basic auth credentials from current proxy rules
@@ -869,14 +938,24 @@ func ReverseProxyHandleEditEndpoint(w http.ResponseWriter, r *http.Request) {
 	newProxyEndpoint.UseStickySession = useStickySession
 	newProxyEndpoint.DisableUptimeMonitor = disbleUtm
 	newProxyEndpoint.UptimeMonitorURI = utmURI
+	newProxyEndpoint.UptimeMonitorMethod = utmMethod
+	newProxyEndpoint.UptimeMonitorInterval = utmInterval
+	newProxyEndpoint.UptimeMonitorMaxRecords = utmMaxRecords
 	newProxyEndpoint.DisableAutoFallback = disableAutoFallback
 	newProxyEndpoint.DisableChunkedTransferEncoding = disableChunkedEncoding
 	newProxyEndpoint.ForceHTTP11 = forceHTTP11
 	newProxyEndpoint.DisableWebSocket = disableWebSocket
 	newProxyEndpoint.WebsocketTimeout = websocketTimeout
 	newProxyEndpoint.EnableTimeoutRefreshOnActivity = enableTimeoutRefreshOnActivity
+	if rawForwardingErr == nil {
+		newProxyEndpoint.EnableWebsocketRawForwarding = enableWebsocketRawForwarding
+	}
 	newProxyEndpoint.DisableLogging = disableLogging
+	newProxyEndpoint.DisableErrorRequestLogging = disableErrorRequestLogging
+	newProxyEndpoint.DisableSuccRequestLogging = disableSuccRequestLogging
 	newProxyEndpoint.DisableStatisticCollection = disableStatisticCollection
+	newProxyEndpoint.DisableErrorStatistic = disableErrorStatistic
+	newProxyEndpoint.DisableSuccStatistic = disableSuccStatistic
 	newProxyEndpoint.BlockCommonExploits = blockCommonExploits
 	if err := applyWAFMode(r, newProxyEndpoint); err != nil {
 		utils.SendErrorResponse(w, err.Error())
@@ -903,6 +982,9 @@ func ReverseProxyHandleEditEndpoint(w http.ResponseWriter, r *http.Request) {
 	}
 	newProxyEndpoint.BlockAICrawlers = blockAICrawlers
 	newProxyEndpoint.MitigationAction = mitigationAction
+	if allowedMethodsSet {
+		newProxyEndpoint.AllowedMethods = allowedMethods
+	}
 	newProxyEndpoint.Tags = tags
 
 	//Prepare to replace the current routing rule
@@ -1067,6 +1149,13 @@ func ReverseProxyHandleSetTlsConfig(w http.ResponseWriter, r *http.Request) {
 	if newTlsConfig.PreferredCertificate == nil {
 		//No update needed, reuse the current TLS config
 		newTlsConfig.PreferredCertificate = ept.TlsOptions.PreferredCertificate
+	}
+
+	//The mTLS settings are managed by /api/mtls/setHostConfig, keep them untouched
+	if ept.TlsOptions != nil {
+		newTlsConfig.MTLSMode = ept.TlsOptions.MTLSMode
+		newTlsConfig.MTLSCAs = ept.TlsOptions.MTLSCAs
+		newTlsConfig.MTLSBypassAuth = ept.TlsOptions.MTLSBypassAuth
 	}
 
 	ept.TlsOptions = newTlsConfig
