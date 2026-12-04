@@ -45,6 +45,7 @@
     #wafDashboard .waf-route-action { background: transparent !important; border: 0 !important; box-shadow: none !important; margin: 0 !important; padding: 0.55em !important; }
     #wafDashboard .waf-save-status { color: var(--text_color_secondary); font-size: 0.85em; margin-top: 0.4em; min-height: 1.4em; }
     #wafDashboard .ui.message .header { color: inherit; }
+    body.darkTheme #wafDashboard .waf-route-table tbody tr:nth-child(even):not(.warning) { background: var(--theme_bg_active) !important; }
     body.darkTheme #wafDashboard .ui.table tr.warning td { background: var(--theme_bg_active) !important; }
 </style>
 <div class="standardContainer" id="wafDashboard">
@@ -106,7 +107,7 @@
         <h3>Route protection</h3>
         <p>Change WAF settings for each route below. Saving reinitializes that route's WAF and clears its in-memory events and coverage counters. Application packages apply to the entire route, including virtual directories.</p>
         <div id="wafSaveErrors" class="ui negative message" role="alert" style="display:none;"></div>
-        <div class="ui small form waf-table-wrap"><table class="ui unstackable compact celled table waf-route-table">
+        <div class="ui small form waf-table-wrap"><table class="ui unstackable compact celled striped table waf-route-table">
             <thead><tr><th>Route</th><th>Configured mode</th><th>Effective mode</th><th>Application exclusions</th><th>Rule exclusions</th><th>Exact-path exclusions</th><th>Actions</th></tr></thead>
             <tbody id="wafRouteRows"><tr><td colspan="7">Loading…</td></tr></tbody>
         </table></div>
