@@ -316,12 +316,15 @@ type ProxyEndpoint struct {
 	DisableStatisticCollection bool   //Disable statistic collection for this endpoint
 
 	//Exploit Detection
-	BlockCommonExploits bool  //Enable blocking of common exploits (SQLi, XSS, etc.)
-	BlockAICrawlers     bool  //Enable blocking of AI crawlers and bots
-	MitigationAction    int   //Action to take when exploit/crawler detected (0=404, 1=403, 2=400, 3=Drop, 4=Delay, 5=Captcha)
-	WAFDetectionOnly    bool  // Experimental CRS request inspection, disabled by default.
-	WAFBlocking         bool  // Enable disruptive CRS actions for this route.
-	WAFExcludedRuleIDs  []int // Route-wide exclusions; keep as narrow as possible.
+	BlockCommonExploits bool                //Enable blocking of common exploits (SQLi, XSS, etc.)
+	BlockAICrawlers     bool                //Enable blocking of AI crawlers and bots
+	MitigationAction    int                 //Action to take when exploit/crawler detected (0=404, 1=403, 2=400, 3=Drop, 4=Delay, 5=Captcha)
+	WAFDetectionOnly    bool                // Experimental CRS request inspection, disabled by default.
+	WAFBlocking         bool                // Enable disruptive CRS actions for this route.
+	WAFMode             string              // off, detection, or blocking; empty reads legacy fields.
+	WAFExcludedRuleIDs  []int               // Route-wide exclusions; keep as narrow as possible.
+	WAFExclusionPreset  string              // Optional route-wide official CRS application plugin.
+	WAFPathExclusions   []waf.PathExclusion // Exact-path rule exclusions.
 
 	// Chunked Transfer Encoding
 	DisableChunkedTransferEncoding bool //Disable chunked transfer encoding for this endpoint

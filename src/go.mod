@@ -49,6 +49,7 @@ require (
 	github.com/clbanning/mxj/v2 v2.7.0 // indirect
 	github.com/containerd/errdefs v1.0.0 // indirect
 	github.com/containerd/errdefs/pkg v0.3.0 // indirect
+	github.com/corazawaf/coraza-coreruleset/plugins v0.1.0 // indirect
 	github.com/corazawaf/coraza-coreruleset/v4 v4.22.0 // indirect
 	github.com/corazawaf/coraza/v3 v3.6.0 // indirect
 	github.com/corazawaf/libinjection-go v0.3.2 // indirect

@@ -1,0 +1,254 @@
+<style>
+    /* Match the cards and controls used by the status and proxy pages. */
+    #wafSummary {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+        gap: 1rem;
+    }
+    #wafSummary .column { min-width: 0; }
+    #wafDashboard .waf-stat-card {
+        background: var(--theme_bg_primary);
+        border: 1px solid var(--divider_color);
+        border-radius: 1em;
+        padding: 1.2em;
+        height: 100%;
+        container-type: inline-size;
+    }
+    #wafDashboard .waf-stat-label {
+        color: var(--text_color_secondary);
+        display: block;
+        font-size: 0.92rem;
+        line-height: 1.4;
+        overflow-wrap: anywhere;
+    }
+    @supports (font-size: 1cqi) {
+        #wafDashboard .waf-stat-label { font-size: clamp(0.85rem, 4.5cqi, 1rem); }
+    }
+    #wafDashboard .waf-stat-value { color: var(--text_color); display: block; font-size: 1.8em; font-weight: 300; margin-top: 0.1em; }
+    #wafDashboard .waf-table-wrap { overflow-x: auto; }
+    #wafDashboard .ui.form select {
+        background-color: var(--theme_bg_primary);
+        border: 1px solid var(--button_border_color);
+        border-radius: 0.28571429rem;
+        color: var(--text_color);
+        font: inherit;
+        min-height: 2.7em;
+        padding: 0.5em 0.8em;
+        width: 100%;
+    }
+    #wafDashboard .ui.form select:focus-visible { outline: 2px solid var(--theme_highlight); outline-offset: 2px; }
+    #wafDashboard .waf-route-table { min-width: 1050px; }
+    #wafDashboard .waf-route-table .field { margin: 0; min-width: 10em; }
+    #wafDashboard .waf-route-table textarea { min-height: 4.5em; resize: vertical; }
+    #wafDashboard .waf-save-status { color: var(--text_color_secondary); font-size: 0.85em; margin-top: 0.4em; min-width: 8em; }
+    #wafDashboard .ui.message .header { color: inherit; }
+    body.darkTheme #wafDashboard .ui.table tr.warning td { background: var(--theme_bg_active) !important; }
+</style>
+<div class="standardContainer" id="wafDashboard">
+    <div class="ui basic segment">
+        <h2>Web Application Firewall</h2>
+        <p>Review Coraza detections, blocking and inspection coverage across your proxy routes.</p>
+        <button type="button" class="ui basic button" id="wafRefresh"><i class="refresh icon"></i> Refresh</button>
+        <button type="button" class="ui basic button" id="wafDiscard" style="display:none;">Discard unsaved edits</button>
+        <button type="button" class="ui basic button" id="wafOpenRoutes"><i class="settings icon"></i> Configure proxy routes</button>
+        <span id="wafUpdated" style="margin-left: .5em;"></span>
+    </div>
+
+    <div class="ui warning message">
+        <div class="header">Experimental protection</div>
+        Events and counters are held locally in memory and reset when a route reloads or Zoraxy restarts. Large, streaming and unsupported request bodies may pass without body inspection. Special routes, redirects and requests handled before the WAF are outside this view.
+    </div>
+    <div id="wafLoadError" class="ui negative message" role="alert" style="display:none;"></div>
+
+    <div id="wafSummary">
+        <div class="column"><div class="waf-stat-card"><span class="waf-stat-label">Requests reaching WAF</span><span class="waf-stat-value" id="wafInspected">—</span></div></div>
+        <div class="column"><div class="waf-stat-card"><span class="waf-stat-label">Requests with matches in displayed events</span><span class="waf-stat-value" id="wafMatched">—</span></div></div>
+        <div class="column"><div class="waf-stat-card"><span class="waf-stat-label">Blocked requests in displayed events</span><span class="waf-stat-value" id="wafBlocked">—</span></div></div>
+        <div class="column"><div class="waf-stat-card"><span class="waf-stat-label">Bodies not inspected</span><span class="waf-stat-value" id="wafBodySkipped">—</span></div></div>
+    </div>
+
+    <div class="ui segment">
+        <h3>Inspection coverage</h3>
+        <p id="wafCoverage">Loading…</p>
+        <small>Body counts apply to requests with bodies. A request can still be checked for headers and URL even when its body is not inspected. A skipped inspection means the WAF did not evaluate that request.</small>
+    </div>
+
+    <div class="ui stackable grid">
+        <div class="sixteen wide column"><div class="ui segment">
+            <h3>Top client IPs</h3>
+            <p>Distinct requests with at least one rule match in all retained events.</p>
+            <div class="waf-table-wrap"><table class="ui unstackable compact celled table">
+                <thead><tr><th>Client IP</th><th>Requests</th></tr></thead>
+                <tbody id="wafTopRows"><tr><td colspan="2">Loading…</td></tr></tbody>
+            </table></div>
+        </div></div>
+    </div>
+
+    <div class="ui segment">
+        <h3>Recent rule matches</h3>
+        <p id="wafEventSummary">Loading…</p>
+        <div class="ui stackable form"><div class="fields">
+            <div class="five wide field"><label for="wafFilterRoute">Route</label><select id="wafFilterRoute"><option value="">All routes</option></select></div>
+            <div class="four wide field"><label for="wafFilterAction">Action</label><select id="wafFilterAction"><option value="">All actions</option><option value="blocked">Blocked</option><option value="detected">Detected</option></select></div>
+            <div class="seven wide field"><label for="wafFilterSearch">Search client IP, rule ID or reason</label><input id="wafFilterSearch" type="search" placeholder="e.g. 930130 or 192.0.2.1"></div>
+        </div></div>
+        <div class="waf-table-wrap"><table class="ui unstackable compact celled table">
+            <thead><tr><th>Time</th><th>Client IP</th><th>Route</th><th>Rule</th><th>Reason</th><th>Action</th><th>Body inspected</th></tr></thead>
+            <tbody id="wafEventRows"><tr><td colspan="7">Loading…</td></tr></tbody>
+        </table></div>
+        <small>Rule matches are separate rows; several rows can belong to one request. The most recent 1,000 retained events are shown. Request bodies, headers and URLs are not displayed.</small>
+    </div>
+
+    <div class="ui segment">
+        <h3>Route protection</h3>
+        <p>Change WAF settings for each route below. Saving reinitializes that route's WAF and clears its in-memory events and coverage counters. Application packages apply to the entire route, including virtual directories.</p>
+        <div class="ui small form waf-table-wrap"><table class="ui unstackable compact celled table waf-route-table">
+            <thead><tr><th>Route</th><th>Configured mode</th><th>Effective mode</th><th>Application exclusions</th><th>Rule exclusions</th><th>Exact-path exclusions</th><th>Save</th></tr></thead>
+            <tbody id="wafRouteRows"><tr><td colspan="7">Loading…</td></tr></tbody>
+        </table></div>
+        <small>Rule exclusions are comma-separated IDs applied to the whole route. For exact-path exclusions, enter one rule ID and path per line, for example <code>930130 /web/config.json</code>. Do not include query strings.</small>
+    </div>
+</div>
+
+<script>
+(function() {
+    let data = null;
+    let requestSequence = 0;
+    let savesInProgress = 0;
+    const dirtyRoutes = new Set();
+    const root = $('#wafDashboard');
+    const byId = id => root.find('#' + id);
+    const number = value => Number(value || 0).toLocaleString();
+    function emptyRow(table, columns, message) {
+        table.empty().append($('<tr>').append($('<td>').attr('colspan', columns).text(message)));
+    }
+    function cells(row, values) { values.forEach(value => row.append($('<td>').text(value))); return row; }
+    function modeLabel(mode) {
+        return ({off: 'Off', detection: 'Detection only', blocking: 'Blocking', unavailable: 'Unavailable', 'route disabled': 'Route disabled', 'not applicable': 'Not inspected'} )[mode] || mode || 'Unknown';
+    }
+    function requestKey(event, index) { return event.request_id || ('legacy-' + index); }
+    function selectOptions(options, selected) {
+        const select = $('<select>').addClass('ui dropdown');
+        options.forEach(option => select.append($('<option>').val(option[0]).text(option[1])));
+        return select.val(selected || '');
+    }
+    function routeEditor(route) {
+        const row = $('<tr>');
+        const mode = selectOptions([['off', 'Off'], ['detection', 'Detection only'], ['blocking', 'Blocking']], route.configured_mode);
+        const preset = selectOptions([['', 'None'], ['nextcloud', 'Nextcloud'], ['wordpress', 'WordPress'], ['drupal', 'Drupal'], ['dokuwiki', 'DokuWiki'], ['phpbb', 'phpBB'], ['phpmyadmin', 'phpMyAdmin'], ['cpanel', 'cPanel'], ['xenforo', 'XenForo']], route.preset);
+        mode.attr('aria-label', 'WAF mode for ' + route.route);
+        preset.attr('aria-label', 'Application exclusion package for ' + route.route);
+        const ids = $('<input>').attr({type: 'text', 'aria-label': 'Rule exclusions for ' + route.route, placeholder: 'e.g. 942100'}).val((route.excluded_rule_ids || []).join(', '));
+        const paths = $('<textarea>').attr({rows: 2, 'aria-label': 'Exact-path exclusions for ' + route.route, placeholder: '930130 /web/config.json'}).val((route.path_exclusions || []).map(x => x.rule_id + ' ' + x.path).join('\n'));
+        const effective = $('<td>').text(modeLabel(route.effective_mode));
+        const message = $('<div>').addClass('waf-save-status').attr('role', 'status');
+        const save = $('<button type="button" class="ui small compact basic button">').text('Save').prop('disabled', true);
+        const field = control => $('<div class="field">').append(control);
+        row.append($('<td>').text(route.route), $('<td>').append(field(mode)), effective, $('<td>').append(field(preset)), $('<td>').append(field(ids)), $('<td>').append(field(paths)), $('<td>').append(save, message));
+        function showModeStatus(status) {
+            const warning = status.effective_mode === 'unavailable' || (status.effective_mode !== 'route disabled' && status.configured_mode !== status.effective_mode);
+            effective.empty();
+            if (warning) effective.append($('<i class="yellow exclamation triangle icon">').attr('aria-hidden', 'true'));
+            effective.append($('<span>').text(modeLabel(status.effective_mode)));
+            row.toggleClass('warning', warning);
+        }
+        showModeStatus(route);
+        mode.add(preset).add(ids).add(paths).on('input change', function() { dirtyRoutes.add(route.route); byId('wafDiscard').show(); save.prop('disabled', false); message.text('Unsaved changes'); });
+        save.on('click', function() {
+            save.prop('disabled', true); savesInProgress++; message.text('Saving…');
+            mode.add(preset).add(ids).add(paths).prop('disabled', true);
+            $.cjax({
+                url: '/api/proxy/waf/settings', method: 'POST',
+                data: {route: route.route, wafMode: mode.val(), wafExclusionPreset: preset.val(), wafExcludedRuleIDs: ids.val(), wafPathExclusions: paths.val()},
+                success: function(status) {
+                    Object.assign(route, status);
+                    dirtyRoutes.delete(route.route); if (!dirtyRoutes.size) byId('wafDiscard').hide();
+                    showModeStatus(status);
+                    message.text('Saved. Refresh for updated events and counters.');
+                },
+                error: function(xhr) { message.text(xhr.responseText || 'Could not save WAF settings.'); },
+                complete: function() { savesInProgress--; save.prop('disabled', !dirtyRoutes.has(route.route)); mode.add(preset).add(ids).add(paths).prop('disabled', false); }
+            });
+        });
+        return row;
+    }
+    function render() {
+        if (!data) return;
+        const events = Array.isArray(data.events) ? data.events : [];
+        const stats = data.inspection || {};
+        const matched = new Set(), blocked = new Set();
+        events.forEach((event, index) => {
+            if (!event.rule_id) return;
+            const key = requestKey(event, index);
+            matched.add(key);
+            if (event.blocked) blocked.add(key);
+        });
+        byId('wafInspected').text(number(stats.requests));
+        byId('wafMatched').text(number(matched.size));
+        byId('wafBlocked').text(number(blocked.size));
+        byId('wafBodySkipped').text(number(stats.body_skipped));
+        byId('wafCoverage').text(number(stats.body_inspected) + ' bodies inspected · ' + number(stats.body_skipped) + ' bodies not inspected · ' + number(stats.inspection_skipped) + ' inspections skipped · ' + number(stats.inspection_errors) + ' inspection errors');
+
+        const routes = Array.isArray(data.routes) ? data.routes : [];
+        const routeRows = byId('wafRouteRows').empty();
+        if (!routes.length) emptyRow(routeRows, 7, 'No proxy routes found.');
+        routes.forEach(route => routeRows.append(routeEditor(route)));
+        const topRows = byId('wafTopRows').empty();
+        const top = Array.isArray(data.top_ips) ? data.top_ips : [];
+        if (!top.length) emptyRow(topRows, 2, 'No matched requests yet.');
+        top.forEach(client => topRows.append(cells($('<tr>'), [client.ip, number(client.count)])));
+
+        const selected = byId('wafFilterRoute').val() || '';
+        const routeFilter = byId('wafFilterRoute').empty().append($('<option>').val('').text('All routes'));
+        const names = new Set(routes.map(route => route.route));
+        events.forEach(event => { if (event.route) names.add(event.route); });
+        Array.from(names).filter(Boolean).sort().forEach(name => routeFilter.append($('<option>').val(name).text(name)));
+        routeFilter.val(names.has(selected) ? selected : '');
+        renderEvents();
+    }
+    function renderEvents() {
+        if (!data) return;
+        const route = byId('wafFilterRoute').val();
+        const action = byId('wafFilterAction').val();
+        const search = (byId('wafFilterSearch').val() || '').trim().toLowerCase();
+        const events = (data.events || []).slice().reverse().filter(event => {
+            const eventAction = event.action || (event.blocked ? 'blocked' : 'detected');
+            const text = [event.client_ip, event.rule_id, event.reason].join(' ').toLowerCase();
+            return (!route || event.route === route) && (!action || eventAction === action) && (!search || text.includes(search));
+        });
+        const body = byId('wafEventRows').empty();
+        byId('wafEventSummary').text('Showing ' + number(events.length) + ' of ' + number((data.events || []).length) + ' loaded events; ' + number(data.total) + ' retained across routes.');
+        if (!events.length) { emptyRow(body, 7, 'No events match these filters.'); return; }
+        events.forEach(event => {
+            const date = new Date(event.time);
+            const time = Number.isNaN(date.getTime()) ? event.time : date.toLocaleString();
+            const actionLabel = event.action === 'skipped' ? 'Skipped' : (event.blocked ? 'Blocked' : 'Detected');
+            body.append(cells($('<tr>'), [time, event.client_ip || '—', event.route || '—', event.rule_id || '—', event.reason || '—', actionLabel, event.body_inspected ? 'Yes' : 'No']));
+        });
+    }
+    function refresh() {
+        if (savesInProgress) { byId('wafUpdated').text('Wait for route settings to finish saving.'); return; }
+        if (dirtyRoutes.size) { byId('wafUpdated').text('Save or discard unsaved route edits before refreshing.'); return; }
+        const seq = ++requestSequence;
+        byId('wafLoadError').hide();
+        byId('wafUpdated').text('Loading…');
+        $.getJSON('/api/proxy/waf/events').done(function(result) {
+            if (seq !== requestSequence) return;
+            if (savesInProgress || dirtyRoutes.size) { byId('wafUpdated').text('Save or discard unsaved route edits before refreshing.'); return; }
+            data = result; render();
+            byId('wafUpdated').text('Updated ' + new Date().toLocaleTimeString());
+        }).fail(function() {
+            if (seq !== requestSequence) return;
+            byId('wafUpdated').text('');
+            byId('wafLoadError').text('Could not load WAF information. Check that the proxy is available and try again.').show();
+        });
+    }
+    byId('wafRefresh').on('click', refresh);
+    byId('wafDiscard').on('click', function() { if (savesInProgress) return; dirtyRoutes.clear(); byId('wafDiscard').hide(); render(); byId('wafUpdated').text('Unsaved edits discarded.'); });
+    byId('wafOpenRoutes').on('click', function() { openTabById('httprp'); });
+    byId('wafFilterRoute').on('change', renderEvents);
+    byId('wafFilterAction').on('change', renderEvents);
+    byId('wafFilterSearch').on('input', renderEvents);
+    tabSwitchEventBind['wafsecurity'] = refresh;
+})();
+</script>

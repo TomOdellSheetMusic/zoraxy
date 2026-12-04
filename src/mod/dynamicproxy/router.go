@@ -22,8 +22,11 @@ import (
 
 // Prepare proxy route generate a proxy handler service object for your endpoint
 func (router *Router) PrepareProxyRoute(endpoint *ProxyEndpoint) (*ProxyEndpoint, error) {
+	if err := endpoint.NormalizeWAFMode(); err != nil {
+		return nil, err
+	}
 	if endpoint.WAFDetectionOnly {
-		engine, err := waf.New(waf.Config{Blocking: endpoint.WAFBlocking, ExcludedRuleIDs: endpoint.WAFExcludedRuleIDs})
+		engine, err := waf.New(waf.Config{Blocking: endpoint.WAFBlocking, ExcludedRuleIDs: endpoint.WAFExcludedRuleIDs, ExclusionPreset: endpoint.WAFExclusionPreset, PathExclusions: endpoint.WAFPathExclusions})
 		if err != nil {
 			return nil, err
 		}

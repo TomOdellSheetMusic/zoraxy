@@ -30,10 +30,11 @@ func newTestRateLimitRouter(t *testing.T, trustProxyHeaders bool, trustedProxies
 	}
 
 	accessController, err := access.NewAccessController(&access.Options{
-		Logger:             *testLogger,
-		ConfigFolder:       filepath.Join(tmpDir, "access"),
-		TrustedProxiesFile: filepath.Join(tmpDir, "trusted_proxies.json"),
-		Database:           sysdb,
+		Logger:                *testLogger,
+		ConfigFolder:          filepath.Join(tmpDir, "access"),
+		TrustedProxiesFile:    filepath.Join(tmpDir, "trusted_proxies.json"),
+		Database:              sysdb,
+		DisablePublicIPLookup: true,
 	})
 	if err != nil {
 		t.Fatalf("unable to create access controller: %v", err)

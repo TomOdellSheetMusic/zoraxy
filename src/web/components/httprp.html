@@ -574,12 +574,26 @@
                             <!-- Block Common Exploits -->
                             <label><b>Exploits Prevention</b></label>
                             <br>
-                            <div class="ui checkbox" style="margin-top: 0.4em;">
-                                <input type="checkbox" class="WAFDetectionOnly">
-                                <label>Enable Coraza CRS (experimental)<br><small>Detection-only unless blocking is enabled. Large, streaming, and most upload bodies are not inspected.</small></label>
+                            <div class="field"><label>WAF mode (experimental)</label>
+                                <select class="WAFMode"><option value="off">Off</option><option value="detection">Detection only</option><option value="blocking">Blocking</option></select>
+                                <small>Large, streaming, and most upload bodies are not inspected.</small>
                             </div>
-                            <div class="ui checkbox"><input type="checkbox" class="WAFBlocking"><label>Block when CRS triggers (experimental)</label></div>
+                            <div class="field"><label>Application exclusion package</label>
+                                <select class="WAFExclusionPreset">
+                                    <option value="">None</option>
+                                    <option value="nextcloud">Nextcloud</option>
+                                    <option value="wordpress">WordPress</option>
+                                    <option value="drupal">Drupal</option>
+                                    <option value="dokuwiki">DokuWiki</option>
+                                    <option value="phpbb">phpBB</option>
+                                    <option value="phpmyadmin">phpMyAdmin</option>
+                                    <option value="cpanel">cPanel</option>
+                                    <option value="xenforo">XenForo</option>
+                                </select>
+                                <small>Enable only for the matching application. Applies to this whole host route, including virtual directories.</small>
+                            </div>
                             <div class="field"><label>Excluded CRS rule IDs for this route (comma-separated)</label><input class="WAFExcludedRuleIDs" placeholder="e.g. 942100"><small>Exclusions disable each rule for the entire route.</small></div>
+                            <div class="field"><label>Exact-path rule exclusions</label><textarea class="WAFPathExclusions" rows="3" placeholder="930130 /web/config.json"></textarea><small>One rule ID and exact path per line; query strings are not included. Other paths remain protected.</small></div>
                             <button type="button" class="ui basic compact button WAFEventsButton">Show recent WAF events</button>
                             <div class="WAFEvents" style="display:none; overflow:auto;"></div>
                             <br>
@@ -789,7 +803,9 @@
         const result = $('#allWAFEvents').empty().text('Loading…');
         $.getJSON('/api/proxy/waf/events', function(data) {
             result.empty();
-            result.append($('<p>').text('Showing ' + data.events.length + ' of ' + data.total + ' retained events. Top IP counts are rule matches, not requests.'));
+            result.append($('<p>').text('Showing ' + data.events.length + ' of ' + data.total + ' retained rule matches and inspection notices. Top IP counts represent requests with at least one match.'));
+            let s = data.inspection;
+            result.append($('<p>').text('Inspection since route initialization: ' + s.requests + ' requests, ' + s.body_inspected + ' bodies inspected, ' + s.body_skipped + ' bodies not inspected, ' + s.inspection_skipped + ' requests skipped, ' + s.inspection_errors + ' errors.'));
             result.append($('<p>').text('Top IPs: ' + (data.top_ips.length ? data.top_ips.map(x => x.ip + ' (' + x.count + ')').join(', ') : 'None')));
             if (!data.events.length) { result.append($('<p>').text('No WAF events yet.')); return; }
             const table = $('<table class="ui compact celled table">');
@@ -1186,6 +1202,7 @@
         });
     }
 
+    const proxySaveQueues = {};
     function saveProxyInlineEdit(uuid){
         let editor = $("#httprpEditModal");
         
@@ -1209,9 +1226,10 @@
         let disableLogging = $(editor).find(".DisableLogging")[0].checked;
         let disableStatisticCollection = $(editor).find(".DisableStatisticCollection")[0].checked;
         let blockCommonExploits = $(editor).find(".BlockCommonExploits")[0].checked;
-        let wafDetectionOnly = $(editor).find(".WAFDetectionOnly")[0].checked;
-        let wafBlocking = $(editor).find(".WAFBlocking")[0].checked;
+        let wafMode = $(editor).find(".WAFMode").val();
         let wafExcludedRuleIDs = $(editor).find(".WAFExcludedRuleIDs").val();
+        let wafExclusionPreset = $(editor).find(".WAFExclusionPreset").val();
+        let wafPathExclusions = $(editor).find(".WAFPathExclusions").val();
         let blockAICrawlers = $(editor).find(".BlockAICrawlers")[0].checked;
         let mitigationAction = $(editor).find(".mitigationActionDropdown").dropdown("get value");
 
@@ -1232,7 +1250,7 @@
             tags = "";
         }
 
-        cfgPayload = {
+        let cfgPayload = {
                 "type": epttype,
                 "rootname": uuid,
                 "ss":useStickySession,
@@ -1252,9 +1270,10 @@
                 "dLogging": disableLogging,
                 "dStatisticCollection": disableStatisticCollection,
                 "blockCommonExploits": blockCommonExploits,
-                "wafDetectionOnly": wafDetectionOnly,
-                "wafBlocking": wafBlocking,
+                "wafMode": wafMode,
                 "wafExcludedRuleIDs": wafExcludedRuleIDs,
+                "wafExclusionPreset": wafExclusionPreset,
+                "wafPathExclusions": wafPathExclusions,
                 "blockAICrawlers": blockAICrawlers,
                 "mitigationAction": mitigationAction,
                 "ratenum" :rateLimit,
@@ -1268,12 +1287,18 @@
                 "captchaPathPrefixes": captchaPathPrefixes,
                 "tags": tags,
             };
-        console.log("updating proxy config:", cfgPayload);
-
+        if (!proxySaveQueues[uuid]) proxySaveQueues[uuid] = {active: false, pending: null};
+        let queue = proxySaveQueues[uuid];
+        queue.pending = cfgPayload;
+        if (queue.active) return;
+        function sendNext() {
+        if (!queue.pending) { queue.active = false; return; }
+        queue.active = true;
+        let payload = queue.pending; queue.pending = null;
         $.cjax({
             url: "/api/proxy/edit",
             method: "POST",
-            data: cfgPayload,
+            data: payload,
             success: function(data){
                 if (data.error !== undefined){
                     msgbox(data.error, false, 6000);
@@ -1281,8 +1306,12 @@
                     msgbox("Proxy endpoint updated");
                     listProxyEndpoints();
                 }
-            }
+            },
+            error: function() { msgbox("Could not save proxy endpoint", false, 6000); },
+            complete: function() { sendNext(); }
         })
+        }
+        sendNext();
     }
 
     //Generic functions for delete rp endpoints 
@@ -1747,14 +1776,17 @@
         // Exploit Detection
         editor.find(".BlockCommonExploits").off('change');
         editor.find(".BlockCommonExploits").prop("checked", subd.BlockCommonExploits || false);
-        editor.find(".WAFDetectionOnly").prop("checked", subd.WAFDetectionOnly || false);
-        editor.find(".WAFDetectionOnly").off('change').on('change', function() { saveProxyInlineEdit(uuid); });
-        editor.find(".WAFBlocking").prop('checked', subd.WAFBlocking || false).off('change').on('change', function() { saveProxyInlineEdit(uuid); });
+        let wafMode = subd.WAFMode || (!subd.WAFDetectionOnly ? 'off' : (subd.WAFBlocking ? 'blocking' : 'detection'));
+        editor.find(".WAFMode").val(wafMode).off('change').on('change', function() { saveProxyInlineEdit(uuid); });
         editor.find(".WAFExcludedRuleIDs").val((subd.WAFExcludedRuleIDs || []).join(', ')).off('change').on('change', function() { saveProxyInlineEdit(uuid); });
+        editor.find(".WAFExclusionPreset").val(subd.WAFExclusionPreset || '').off('change').on('change', function() { saveProxyInlineEdit(uuid); });
+        editor.find(".WAFPathExclusions").val((subd.WAFPathExclusions || []).map(x => x.rule_id + ' ' + x.path).join('\n')).off('change').on('change', function() { saveProxyInlineEdit(uuid); });
         editor.find(".WAFEventsButton").off('click').on('click', function() {
             let result = editor.find(".WAFEvents").empty().show();
             $.getJSON('/api/proxy/waf/events', {route: uuid}, function(data) {
-                result.append($('<p>').text('Recent rule matches: ' + data.events.length + '. Counts are rule matches, not requests. Events are kept in memory only.'));
+                result.append($('<p>').text('Recent rule matches: ' + data.events.length + '. Top IP counts represent requests with at least one match. Events are kept in memory only.'));
+                let s = data.inspection;
+                result.append($('<p>').text('Inspection: ' + s.requests + ' requests, ' + s.body_inspected + ' bodies inspected, ' + s.body_skipped + ' bodies not inspected, ' + s.inspection_skipped + ' requests skipped, ' + s.inspection_errors + ' errors.'));
                 result.append($('<p>').text('Top IPs: ' + data.top_ips.map(x => x.ip + ' (' + x.count + ')').join(', ')));
                 let table = $('<table class="ui compact celled table">');
                 table.append($('<thead>').append($('<tr>').append($('<th>').text('Time'), $('<th>').text('Client IP'), $('<th>').text('Rule'), $('<th>').text('Reason'), $('<th>').text('Blocked'), $('<th>').text('Body inspected'))));

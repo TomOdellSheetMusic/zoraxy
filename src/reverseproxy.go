@@ -16,6 +16,7 @@ import (
 	"imuslab.com/zoraxy/mod/dynamicproxy/loadbalance"
 	"imuslab.com/zoraxy/mod/dynamicproxy/permissionpolicy"
 	"imuslab.com/zoraxy/mod/dynamicproxy/rewrite"
+	"imuslab.com/zoraxy/mod/dynamicproxy/waf"
 	"imuslab.com/zoraxy/mod/netutils"
 	"imuslab.com/zoraxy/mod/tlscert"
 	"imuslab.com/zoraxy/mod/uptime"
@@ -491,6 +492,16 @@ func ReverseProxyHandleAddEndpoint(w http.ResponseWriter, r *http.Request) {
 		utils.SendErrorResponse(w, err.Error())
 		return
 	}
+	wafPreset := strings.TrimSpace(r.FormValue("wafExclusionPreset"))
+	if !waf.ValidPreset(wafPreset) {
+		utils.SendErrorResponse(w, "invalid WAF exclusion preset")
+		return
+	}
+	wafPaths, err := parseWAFPathExclusions(r)
+	if err != nil {
+		utils.SendErrorResponse(w, err.Error())
+		return
+	}
 	blockAICrawlers, _ := utils.PostBool(r, "blockAICrawlers")
 	mitigationActionStr, _ := utils.PostPara(r, "mitigationAction")
 	mitigationAction := 0
@@ -603,6 +614,8 @@ func ReverseProxyHandleAddEndpoint(w http.ResponseWriter, r *http.Request) {
 			WAFDetectionOnly:    wafDetectionOnly,
 			WAFBlocking:         wafBlocking,
 			WAFExcludedRuleIDs:  wafExcluded,
+			WAFExclusionPreset:  wafPreset,
+			WAFPathExclusions:   wafPaths,
 			BlockAICrawlers:     blockAICrawlers,
 			MitigationAction:    mitigationAction,
 
@@ -612,6 +625,10 @@ func ReverseProxyHandleAddEndpoint(w http.ResponseWriter, r *http.Request) {
 			EnableTimeoutRefreshOnActivity: enableTimeoutRefreshOnActivity,
 		}
 
+		if err := applyWAFMode(r, &thisProxyEndpoint); err != nil {
+			utils.SendErrorResponse(w, err.Error())
+			return
+		}
 		preparedEndpoint, err := dynamicProxyRouter.PrepareProxyRoute(&thisProxyEndpoint)
 		if err != nil {
 			utils.SendErrorResponse(w, "unable to prepare proxy route to target endpoint: "+err.Error())
@@ -790,8 +807,6 @@ func ReverseProxyHandleEditEndpoint(w http.ResponseWriter, r *http.Request) {
 
 	// Exploit Detection
 	blockCommonExploits, _ := utils.PostBool(r, "blockCommonExploits")
-	wafDetectionOnly, _ := utils.PostBool(r, "wafDetectionOnly")
-	wafBlocking, _ := utils.PostBool(r, "wafBlocking")
 	wafExcluded, err := parseWAFExcludedRules(r)
 	if err != nil {
 		utils.SendErrorResponse(w, err.Error())
@@ -863,9 +878,29 @@ func ReverseProxyHandleEditEndpoint(w http.ResponseWriter, r *http.Request) {
 	newProxyEndpoint.DisableLogging = disableLogging
 	newProxyEndpoint.DisableStatisticCollection = disableStatisticCollection
 	newProxyEndpoint.BlockCommonExploits = blockCommonExploits
-	newProxyEndpoint.WAFDetectionOnly = wafDetectionOnly
-	newProxyEndpoint.WAFBlocking = wafBlocking
-	newProxyEndpoint.WAFExcludedRuleIDs = wafExcluded
+	if err := applyWAFMode(r, newProxyEndpoint); err != nil {
+		utils.SendErrorResponse(w, err.Error())
+		return
+	}
+	if _, present := r.PostForm["wafExcludedRuleIDs"]; present {
+		newProxyEndpoint.WAFExcludedRuleIDs = wafExcluded
+	}
+	if _, present := r.PostForm["wafExclusionPreset"]; present {
+		preset := strings.TrimSpace(r.FormValue("wafExclusionPreset"))
+		if !waf.ValidPreset(preset) {
+			utils.SendErrorResponse(w, "invalid WAF exclusion preset")
+			return
+		}
+		newProxyEndpoint.WAFExclusionPreset = preset
+	}
+	if _, present := r.PostForm["wafPathExclusions"]; present {
+		paths, err := parseWAFPathExclusions(r)
+		if err != nil {
+			utils.SendErrorResponse(w, err.Error())
+			return
+		}
+		newProxyEndpoint.WAFPathExclusions = paths
+	}
 	newProxyEndpoint.BlockAICrawlers = blockAICrawlers
 	newProxyEndpoint.MitigationAction = mitigationAction
 	newProxyEndpoint.Tags = tags
@@ -876,12 +911,13 @@ func ReverseProxyHandleEditEndpoint(w http.ResponseWriter, r *http.Request) {
 		utils.SendErrorResponse(w, err.Error())
 		return
 	}
+	if err := SaveReverseProxyConfig(newProxyEndpoint); err != nil {
+		utils.SendErrorResponse(w, "unable to save proxy configuration: "+err.Error())
+		return
+	}
 	targetProxyEntry.Remove()
 	loadBalancer.ResetSessions()
 	dynamicProxyRouter.AddProxyRouteToRuntime(readyRoutingRule)
-
-	//Save it to file
-	SaveReverseProxyConfig(newProxyEndpoint)
 
 	//Update uptime monitor targets
 	UpdateUptimeMonitorTargets()

@@ -1,14 +1,18 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net"
 	"net/http"
+	"net/http/cookiejar"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"testing"
@@ -18,6 +22,7 @@ import (
 	"imuslab.com/zoraxy/mod/database"
 	"imuslab.com/zoraxy/mod/dynamicproxy"
 	"imuslab.com/zoraxy/mod/dynamicproxy/loadbalance"
+	"imuslab.com/zoraxy/mod/dynamicproxy/waf"
 )
 
 // TestWAFProcess uses only synthetic configuration and loopback servers.
@@ -97,13 +102,24 @@ func TestWAFProcess(t *testing.T) {
 	for _, route := range []struct {
 		host  string
 		block bool
-	}{{"detect.test", false}, {"block.test", true}, {"exclude.test", true}} {
+	}{{"detect.test", false}, {"block.test", true}, {"exclude.test", true}, {"nextcloud.test", true}, {"jellyfin.test", true}, {"mode.test", true}} {
 		ep := dynamicproxy.GetDefaultProxyEndpoint()
 		ep.RootOrMatchingDomain = route.host
 		ep.WAFDetectionOnly = true
 		ep.WAFBlocking = route.block
 		if route.host == "exclude.test" {
 			ep.WAFExcludedRuleIDs = []int{942100}
+		}
+		if route.host == "nextcloud.test" {
+			ep.WAFExclusionPreset = "nextcloud"
+		}
+		if route.host == "jellyfin.test" {
+			ep.WAFPathExclusions = []waf.PathExclusion{{RuleID: 930130, Path: "/web/config.json"}}
+		}
+		if route.host == "mode.test" {
+			ep.WAFMode = "blocking"
+			ep.WAFDetectionOnly = false
+			ep.WAFBlocking = false
 		}
 		ep.DisableUptimeMonitor = true
 		ep.DisableLogging = true
@@ -162,8 +178,11 @@ func TestWAFProcess(t *testing.T) {
 			t.Fatal(err)
 		}
 		r.Host = host
-		r.Header.Set("Content-Type", ct)
+		if ct != "" {
+			r.Header.Set("Content-Type", ct)
+		}
 		r.Header.Set("User-Agent", "synthetic-test")
+		r.Header.Set("Accept", "*/*")
 		if method == "PROPFIND" {
 			r.Header.Set("Depth", "1")
 		}
@@ -188,11 +207,55 @@ func TestWAFProcess(t *testing.T) {
 	if resp.StatusCode != 403 {
 		t.Fatalf("blocking response: %d", resp.StatusCode)
 	}
+	resp = request("mode.test", "POST", "/search", attack, "application/x-www-form-urlencoded")
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Fatalf("explicit stored blocking mode not enforced: %d", resp.StatusCode)
+	}
+	resp = request("jellyfin.test", "GET", "/web/config.json", "", "")
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		detail, _ := client.Get(admin + "/api/proxy/waf/events?route=jellyfin.test")
+		if detail != nil {
+			data, _ := io.ReadAll(detail.Body)
+			detail.Body.Close()
+			t.Logf("synthetic events: %s", data)
+		}
+		t.Fatalf("exact path exclusion not applied: %d", resp.StatusCode)
+	}
+	resp = request("jellyfin.test", "GET", "/admin/config.json", "", "")
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Fatalf("unrelated path lost protection: %d", resp.StatusCode)
+	}
 	resp = request("exclude.test", "POST", "/search", attack, "application/x-www-form-urlencoded")
 	data, _ = io.ReadAll(resp.Body)
 	resp.Body.Close()
 	if resp.StatusCode != 200 || string(data) != attack {
 		t.Fatalf("excluded rule did not allow request: %d", resp.StatusCode)
+	}
+	resp = request("nextcloud.test", "PROPFIND", "/remote.php/dav/files/test/", "<propfind/>", "application/xml")
+	data, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || string(data) != "<propfind/>" {
+		t.Fatalf("Nextcloud preset did not allow WebDAV: %d", resp.StatusCode)
+	}
+	largeUpload := strings.Repeat("x", 128<<10)
+	resp = request("nextcloud.test", "PUT", "/remote.php/dav/files/test/file.bin", largeUpload, "application/octet-stream")
+	data, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || string(data) != largeUpload {
+		t.Fatalf("Nextcloud upload changed or blocked: %d", resp.StatusCode)
+	}
+	resp = request("block.test", "PROPFIND", "/remote.php/dav/files/test/", "<propfind/>", "application/xml")
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Fatalf("preset affected other route: %d", resp.StatusCode)
+	}
+	resp = request("nextcloud.test", "POST", "/search", attack, "application/x-www-form-urlencoded")
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Fatalf("Nextcloud preset allowed SQL injection: %d", resp.StatusCode)
 	}
 	for _, tc := range []struct{ method, path, body, ct string }{{"PROPFIND", "/remote.php/dav/files/test/", "<propfind/>", "application/xml"}, {"PUT", "/upload", strings.Repeat("x", 128<<10), "application/octet-stream"}} {
 		resp = request("detect.test", tc.method, tc.path, tc.body, tc.ct)
@@ -280,7 +343,12 @@ func TestWAFProcess(t *testing.T) {
 			IP    string `json:"ip"`
 			Count int    `json:"count"`
 		} `json:"top_ips"`
-		Total int `json:"total"`
+		Total  int `json:"total"`
+		Routes []struct {
+			Route          string `json:"route"`
+			ConfiguredMode string `json:"configured_mode"`
+			EffectiveMode  string `json:"effective_mode"`
+		} `json:"routes"`
 	}
 	if err = json.NewDecoder(resp.Body).Decode(&overview); err != nil {
 		t.Fatal(err)
@@ -296,5 +364,202 @@ func TestWAFProcess(t *testing.T) {
 	}
 	if !detected || !blocked || len(overview.Top) == 0 || overview.Total < len(overview.Events) {
 		t.Fatalf("incomplete all-routes overview: %+v", overview)
+	}
+	statusFound := false
+	for _, route := range overview.Routes {
+		if route.Route == "block.test" && route.ConfiguredMode == "blocking" && route.EffectiveMode == "blocking" {
+			statusFound = true
+		}
+	}
+	if !statusFound {
+		t.Fatalf("missing effective blocking route: %+v", overview.Routes)
+	}
+	jar, _ := cookiejar.New(nil)
+	adminClient := &http.Client{Timeout: 5 * time.Second, Jar: jar}
+	page, err := adminClient.Get(admin + "/index.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pageBody, err := io.ReadAll(page.Body)
+	page.Body.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	token := regexp.MustCompile(`name="zoraxy.csrf.Token" content="([^"]+)"`).FindSubmatch(pageBody)
+	if len(token) != 2 {
+		t.Fatal("management page did not provide a CSRF token")
+	}
+	if !strings.Contains(string(pageBody), `tag="wafsecurity"`) {
+		t.Fatal("security navigation missing WAF tab")
+	}
+	component, err := adminClient.Get(admin + "/components/wafsecurity.html")
+	if err != nil {
+		t.Fatal(err)
+	}
+	componentBody, err := io.ReadAll(component.Body)
+	component.Body.Close()
+	if err != nil || component.StatusCode != 200 || !strings.Contains(string(componentBody), "Inspection coverage") {
+		t.Fatal("WAF dashboard component not served")
+	}
+	if strings.Index(string(componentBody), "<h3>Route protection</h3>") < strings.Index(string(componentBody), "<h3>Recent rule matches</h3>") {
+		t.Fatal("route protection is not below the event list")
+	}
+	settingsForm := url.Values{"route": {"detect.test"}, "wafMode": {"blocking"}, "wafExclusionPreset": {""}, "wafExcludedRuleIDs": {"930130"}, "wafPathExclusions": {"942100 /search"}}
+	unauthorized, err := client.Post(admin+"/api/proxy/waf/settings", "application/x-www-form-urlencoded", strings.NewReader(settingsForm.Encode()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	unauthorized.Body.Close()
+	if unauthorized.StatusCode != http.StatusForbidden {
+		t.Fatalf("CSRF protection not enforced: %d", unauthorized.StatusCode)
+	}
+	saveWAFSettings := func(values url.Values) (*http.Response, []byte) {
+		t.Helper()
+		req, err := http.NewRequest("POST", admin+"/api/proxy/waf/settings", strings.NewReader(values.Encode()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("X-CSRF-Token", string(token[1]))
+		res, err := adminClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := io.ReadAll(res.Body)
+		res.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res, body
+	}
+	settingsResp, settingsBody := saveWAFSettings(settingsForm)
+	if settingsResp.StatusCode != 200 {
+		t.Fatalf("dashboard save: %d %s", settingsResp.StatusCode, settingsBody)
+	}
+	var savedStatus struct {
+		ConfiguredMode string `json:"configured_mode"`
+		EffectiveMode  string `json:"effective_mode"`
+	}
+	if err = json.Unmarshal(settingsBody, &savedStatus); err != nil || savedStatus.ConfiguredMode != "blocking" || savedStatus.EffectiveMode != "blocking" {
+		t.Fatalf("dashboard returned wrong mode: %s %v", settingsBody, err)
+	}
+	savedBytes, err := os.ReadFile(filepath.Join(conf, "detect.test.config"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var savedRoute dynamicproxy.ProxyEndpoint
+	if err = json.Unmarshal(savedBytes, &savedRoute); err != nil {
+		t.Fatal(err)
+	}
+	if savedRoute.WAFMode != "blocking" || !savedRoute.DisableLogging || !savedRoute.DisableUptimeMonitor || len(savedRoute.ActiveOrigins) != 1 || len(savedRoute.WAFExcludedRuleIDs) != 1 || len(savedRoute.WAFPathExclusions) != 1 {
+		t.Fatalf("dashboard save lost route settings: %+v", savedRoute)
+	}
+	resp = request("detect.test", "POST", "/search", attack, "application/x-www-form-urlencoded")
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("saved path exclusion not applied: %d", resp.StatusCode)
+	}
+	resp = request("detect.test", "POST", "/other", attack, "application/x-www-form-urlencoded")
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Fatalf("dashboard blocking mode not applied: %d", resp.StatusCode)
+	}
+	settingsForm.Set("wafExcludedRuleIDs", "949110")
+	invalid, _ := saveWAFSettings(settingsForm)
+	if invalid.StatusCode != http.StatusBadRequest {
+		t.Fatalf("invalid exclusion accepted: %d", invalid.StatusCode)
+	}
+	afterInvalid, err := os.ReadFile(filepath.Join(conf, "detect.test.config"))
+	if err != nil || !bytes.Equal(afterInvalid, savedBytes) {
+		t.Fatal("invalid dashboard settings changed stored route")
+	}
+	settingsForm.Set("route", "/")
+	settingsForm.Set("wafMode", "detection")
+	settingsForm.Set("wafExcludedRuleIDs", "")
+	settingsForm.Set("wafPathExclusions", "")
+	rootSaved, rootBody := saveWAFSettings(settingsForm)
+	if rootSaved.StatusCode != 200 {
+		t.Fatalf("default route WAF save: %d %s", rootSaved.StatusCode, rootBody)
+	}
+	saveMode := func(mode string) {
+		t.Helper()
+		form := url.Values{"rootname": {"nextcloud.test"}, "wafMode": {mode}, "wafExclusionPreset": {"nextcloud"}, "dutm": {"true"}}
+		req, err := http.NewRequest("POST", admin+"/api/proxy/edit", strings.NewReader(form.Encode()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.Header.Set("X-CSRF-Token", string(token[1]))
+		res, err := adminClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := io.ReadAll(res.Body)
+		res.Body.Close()
+		if res.StatusCode != 200 || strings.Contains(string(body), `"error"`) {
+			t.Fatalf("save mode failed: %d %s", res.StatusCode, body)
+		}
+		raw, err := os.ReadFile(filepath.Join(conf, "nextcloud.test.config"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var ep dynamicproxy.ProxyEndpoint
+		if err = json.Unmarshal(raw, &ep); err != nil || ep.WAFMode != mode {
+			t.Fatalf("stored mode %q: %v", ep.WAFMode, err)
+		}
+	}
+	saveMode("detection")
+	resp = request("nextcloud.test", "PROPFIND", "/remote.php/dav/files/test/", "<propfind/>", "application/xml")
+	data, _ = io.ReadAll(resp.Body)
+	resp.Body.Close()
+	if resp.StatusCode != 200 || string(data) != "<propfind/>" {
+		t.Fatal("detection-only WebDAV failed")
+	}
+	resp = request("nextcloud.test", "POST", "/search", attack, "application/x-www-form-urlencoded")
+	resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("saved detection mode ineffective: %d", resp.StatusCode)
+	}
+	saveMode("blocking")
+	resp = request("nextcloud.test", "POST", "/search", attack, "application/x-www-form-urlencoded")
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Fatalf("saved blocking mode ineffective: %d", resp.StatusCode)
+	}
+	// Restart the isolated process and verify the persisted route creates a
+	// blocking engine. The test owns this process and its temporary directory.
+	args := append([]string(nil), cmd.Args[1:]...)
+	_ = cmd.Process.Kill()
+	_ = cmd.Wait()
+	cmd = exec.Command(binary, args...)
+	cmd.Dir = dir
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err = cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	deadline = time.Now().Add(20 * time.Second)
+	ready = false
+	for time.Now().Before(deadline) {
+		c, err := net.DialTimeout("tcp", "127.0.0.1:"+strconv.Itoa(proxyPort), 200*time.Millisecond)
+		if err == nil {
+			c.Close()
+			ready = true
+			break
+		}
+		time.Sleep(100 * time.Millisecond)
+	}
+	if !ready {
+		t.Fatal("isolated proxy did not restart")
+	}
+	resp = request("nextcloud.test", "POST", "/search", attack, "application/x-www-form-urlencoded")
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Fatalf("reloaded blocking mode ineffective: %d", resp.StatusCode)
+	}
+	resp = request("detect.test", "POST", "/other", attack, "application/x-www-form-urlencoded")
+	resp.Body.Close()
+	if resp.StatusCode != 403 {
+		t.Fatalf("dashboard settings not restored after restart: %d", resp.StatusCode)
 	}
 }
