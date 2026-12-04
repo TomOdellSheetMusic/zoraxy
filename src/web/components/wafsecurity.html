@@ -40,7 +40,10 @@
     #wafDashboard .waf-route-table { min-width: 1050px; }
     #wafDashboard .waf-route-table .field { margin: 0; min-width: 10em; }
     #wafDashboard .waf-route-table textarea { min-height: 4.5em; resize: vertical; }
-    #wafDashboard .waf-save-status { color: var(--text_color_secondary); font-size: 0.85em; margin-top: 0.4em; min-width: 8em; }
+    #wafDashboard .waf-save-cell { width: 8em; min-width: 8em; }
+    #wafDashboard .waf-route-actions { display: flex; align-items: center; gap: 0.1em; }
+    #wafDashboard .waf-route-action { background: transparent !important; border: 0 !important; box-shadow: none !important; margin: 0 !important; padding: 0.55em !important; }
+    #wafDashboard .waf-save-status { color: var(--text_color_secondary); font-size: 0.85em; margin-top: 0.4em; min-height: 1.4em; }
     #wafDashboard .ui.message .header { color: inherit; }
     body.darkTheme #wafDashboard .ui.table tr.warning td { background: var(--theme_bg_active) !important; }
 </style>
@@ -102,11 +105,15 @@
     <div class="ui segment">
         <h3>Route protection</h3>
         <p>Change WAF settings for each route below. Saving reinitializes that route's WAF and clears its in-memory events and coverage counters. Application packages apply to the entire route, including virtual directories.</p>
+        <div id="wafSaveErrors" class="ui negative message" role="alert" style="display:none;"></div>
         <div class="ui small form waf-table-wrap"><table class="ui unstackable compact celled table waf-route-table">
-            <thead><tr><th>Route</th><th>Configured mode</th><th>Effective mode</th><th>Application exclusions</th><th>Rule exclusions</th><th>Exact-path exclusions</th><th>Save</th></tr></thead>
+            <thead><tr><th>Route</th><th>Configured mode</th><th>Effective mode</th><th>Application exclusions</th><th>Rule exclusions</th><th>Exact-path exclusions</th><th>Actions</th></tr></thead>
             <tbody id="wafRouteRows"><tr><td colspan="7">Loading…</td></tr></tbody>
         </table></div>
         <small>Rule exclusions are comma-separated IDs applied to the whole route. For exact-path exclusions, enter one rule ID and path per line, for example <code>930130 /web/config.json</code>. Do not include query strings.</small>
+        <div style="margin-top: 1em; text-align: right;">
+            <button type="button" class="ui basic button" id="wafSaveAll" disabled><i class="green save icon"></i> Save all changes</button>
+        </div>
     </div>
 </div>
 
@@ -115,7 +122,13 @@
     let data = null;
     let requestSequence = 0;
     let savesInProgress = 0;
+    let bulkSaving = false;
+    let refreshNeeded = false;
     const dirtyRoutes = new Set();
+    const routeSavers = new Map();
+    const routeButtons = new Map();
+    const routeCancelButtons = new Map();
+    const saveErrors = new Map();
     const root = $('#wafDashboard');
     const byId = id => root.find('#' + id);
     const number = value => Number(value || 0).toLocaleString();
@@ -127,6 +140,20 @@
         return ({off: 'Off', detection: 'Detection only', blocking: 'Blocking', unavailable: 'Unavailable', 'route disabled': 'Route disabled', 'not applicable': 'Not inspected'} )[mode] || mode || 'Unknown';
     }
     function requestKey(event, index) { return event.request_id || ('legacy-' + index); }
+    function updateSaveControls() {
+        byId('wafSaveAll').prop('disabled', !dirtyRoutes.size || savesInProgress > 0 || bulkSaving);
+        byId('wafDiscard').toggle(dirtyRoutes.size > 0);
+        routeButtons.forEach((button, route) => button.prop('disabled', !dirtyRoutes.has(route) || savesInProgress > 0 || bulkSaving));
+        routeCancelButtons.forEach((button, route) => button.prop('disabled', !dirtyRoutes.has(route) || savesInProgress > 0 || bulkSaving));
+    }
+    function showSaveErrors() {
+        const box = byId('wafSaveErrors').empty();
+        if (!saveErrors.size) { box.hide(); return; }
+        box.append($('<div class="header">').text('Some route settings could not be saved'));
+        const list = $('<ul>');
+        saveErrors.forEach((error, route) => list.append($('<li>').text(route + ': ' + error)));
+        box.append(list).show();
+    }
     function selectOptions(options, selected) {
         const select = $('<select>').addClass('ui dropdown');
         options.forEach(option => select.append($('<option>').val(option[0]).text(option[1])));
@@ -142,9 +169,13 @@
         const paths = $('<textarea>').attr({rows: 2, 'aria-label': 'Exact-path exclusions for ' + route.route, placeholder: '930130 /web/config.json'}).val((route.path_exclusions || []).map(x => x.rule_id + ' ' + x.path).join('\n'));
         const effective = $('<td>').text(modeLabel(route.effective_mode));
         const message = $('<div>').addClass('waf-save-status').attr('role', 'status');
-        const save = $('<button type="button" class="ui small compact basic button">').text('Save').prop('disabled', true);
+        const save = $('<button type="button" class="ui basic small icon circular button waf-route-action">').attr({title: 'Save changes', 'aria-label': 'Save WAF settings for ' + route.route}).append($('<i class="green save icon">')).prop('disabled', true);
+        const cancel = $('<button type="button" class="ui basic small icon circular button waf-route-action">').attr({title: 'Cancel changes', 'aria-label': 'Cancel WAF changes for ' + route.route}).append($('<i class="remove icon">')).prop('disabled', true);
+        routeButtons.set(route.route, save);
+        routeCancelButtons.set(route.route, cancel);
         const field = control => $('<div class="field">').append(control);
-        row.append($('<td>').text(route.route), $('<td>').append(field(mode)), effective, $('<td>').append(field(preset)), $('<td>').append(field(ids)), $('<td>').append(field(paths)), $('<td>').append(save, message));
+        const actions = $('<div class="waf-route-actions">').append(save, cancel);
+        row.append($('<td>').text(route.route), $('<td>').append(field(mode)), effective, $('<td>').append(field(preset)), $('<td>').append(field(ids)), $('<td>').append(field(paths)), $('<td class="waf-save-cell">').append(actions, message));
         function showModeStatus(status) {
             const warning = status.effective_mode === 'unavailable' || (status.effective_mode !== 'route disabled' && status.configured_mode !== status.effective_mode);
             effective.empty();
@@ -153,26 +184,47 @@
             row.toggleClass('warning', warning);
         }
         showModeStatus(route);
-        mode.add(preset).add(ids).add(paths).on('input change', function() { dirtyRoutes.add(route.route); byId('wafDiscard').show(); save.prop('disabled', false); message.text('Unsaved changes'); });
-        save.on('click', function() {
-            save.prop('disabled', true); savesInProgress++; message.text('Saving…');
+        mode.add(preset).add(ids).add(paths).on('input change', function() {
+            dirtyRoutes.add(route.route); saveErrors.delete(route.route); showSaveErrors(); updateSaveControls();
+            message.text('Unsaved');
+        });
+        function saveRoute() {
+            if (!dirtyRoutes.has(route.route) || savesInProgress) return Promise.resolve(false);
+            const payload = {route: route.route, wafMode: mode.val(), wafExclusionPreset: preset.val(), wafExcludedRuleIDs: ids.val(), wafPathExclusions: paths.val()};
+            save.prop('disabled', true); savesInProgress++; message.text('Saving…'); updateSaveControls();
             mode.add(preset).add(ids).add(paths).prop('disabled', true);
-            $.cjax({
+            return new Promise(function(resolve) { let succeeded = false; $.cjax({
                 url: '/api/proxy/waf/settings', method: 'POST',
-                data: {route: route.route, wafMode: mode.val(), wafExclusionPreset: preset.val(), wafExcludedRuleIDs: ids.val(), wafPathExclusions: paths.val()},
+                data: payload,
                 success: function(status) {
+                    succeeded = true;
+                    refreshNeeded = true;
                     Object.assign(route, status);
-                    dirtyRoutes.delete(route.route); if (!dirtyRoutes.size) byId('wafDiscard').hide();
+                    dirtyRoutes.delete(route.route); saveErrors.delete(route.route); showSaveErrors();
                     showModeStatus(status);
-                    message.text('Saved. Refresh for updated events and counters.');
+                    message.text('');
                 },
-                error: function(xhr) { message.text(xhr.responseText || 'Could not save WAF settings.'); },
-                complete: function() { savesInProgress--; save.prop('disabled', !dirtyRoutes.has(route.route)); mode.add(preset).add(ids).add(paths).prop('disabled', false); }
-            });
+                error: function(xhr) { saveErrors.set(route.route, (xhr.responseText || 'Could not save WAF settings.').trim()); showSaveErrors(); message.text('Error'); },
+                complete: function() {
+                    savesInProgress--; mode.add(preset).add(ids).add(paths).prop('disabled', false); updateSaveControls();
+                    if (!savesInProgress && !bulkSaving && refreshNeeded) { refreshNeeded = false; refresh({preserveEdits: true}); }
+                    resolve(succeeded);
+                }
+            }); });
+        }
+        routeSavers.set(route.route, saveRoute);
+        save.on('click', function() { saveRoute(); });
+        cancel.on('click', function() {
+            if (savesInProgress || bulkSaving || !dirtyRoutes.has(route.route)) return;
+            mode.val(route.configured_mode); preset.val(route.preset || '');
+            ids.val((route.excluded_rule_ids || []).join(', '));
+            paths.val((route.path_exclusions || []).map(x => x.rule_id + ' ' + x.path).join('\n'));
+            dirtyRoutes.delete(route.route); saveErrors.delete(route.route);
+            message.text(''); showSaveErrors(); updateSaveControls();
         });
         return row;
     }
-    function render() {
+    function render(preserveEditors) {
         if (!data) return;
         const events = Array.isArray(data.events) ? data.events : [];
         const stats = data.inspection || {};
@@ -190,9 +242,11 @@
         byId('wafCoverage').text(number(stats.body_inspected) + ' bodies inspected · ' + number(stats.body_skipped) + ' bodies not inspected · ' + number(stats.inspection_skipped) + ' inspections skipped · ' + number(stats.inspection_errors) + ' inspection errors');
 
         const routes = Array.isArray(data.routes) ? data.routes : [];
-        const routeRows = byId('wafRouteRows').empty();
-        if (!routes.length) emptyRow(routeRows, 7, 'No proxy routes found.');
-        routes.forEach(route => routeRows.append(routeEditor(route)));
+        if (!preserveEditors) {
+            const routeRows = byId('wafRouteRows').empty(); routeSavers.clear(); routeButtons.clear(); routeCancelButtons.clear();
+            if (!routes.length) emptyRow(routeRows, 7, 'No proxy routes found.');
+            routes.forEach(route => routeRows.append(routeEditor(route)));
+        }
         const topRows = byId('wafTopRows').empty();
         const top = Array.isArray(data.top_ips) ? data.top_ips : [];
         if (!top.length) emptyRow(topRows, 2, 'No matched requests yet.');
@@ -226,16 +280,21 @@
             body.append(cells($('<tr>'), [time, event.client_ip || '—', event.route || '—', event.rule_id || '—', event.reason || '—', actionLabel, event.body_inspected ? 'Yes' : 'No']));
         });
     }
-    function refresh() {
+    function refresh(options) {
+        const preserveEdits = options && options.preserveEdits === true;
         if (savesInProgress) { byId('wafUpdated').text('Wait for route settings to finish saving.'); return; }
-        if (dirtyRoutes.size) { byId('wafUpdated').text('Save or discard unsaved route edits before refreshing.'); return; }
+        if (dirtyRoutes.size && !preserveEdits) { byId('wafUpdated').text('Save or discard unsaved route edits before refreshing.'); return; }
         const seq = ++requestSequence;
         byId('wafLoadError').hide();
         byId('wafUpdated').text('Loading…');
         $.getJSON('/api/proxy/waf/events').done(function(result) {
             if (seq !== requestSequence) return;
-            if (savesInProgress || dirtyRoutes.size) { byId('wafUpdated').text('Save or discard unsaved route edits before refreshing.'); return; }
-            data = result; render();
+            if (savesInProgress || (dirtyRoutes.size && !preserveEdits)) { byId('wafUpdated').text('Save or discard unsaved route edits before refreshing.'); return; }
+            const scrollX = window.scrollX, scrollY = window.scrollY;
+            const tableScroll = root.find('.waf-table-wrap').map(function() { return this.scrollLeft; }).get();
+            data = result; render(dirtyRoutes.size > 0);
+            root.find('.waf-table-wrap').each(function(index) { this.scrollLeft = tableScroll[index] || 0; });
+            window.scrollTo(scrollX, scrollY);
             byId('wafUpdated').text('Updated ' + new Date().toLocaleTimeString());
         }).fail(function() {
             if (seq !== requestSequence) return;
@@ -243,8 +302,18 @@
             byId('wafLoadError').text('Could not load WAF information. Check that the proxy is available and try again.').show();
         });
     }
-    byId('wafRefresh').on('click', refresh);
-    byId('wafDiscard').on('click', function() { if (savesInProgress) return; dirtyRoutes.clear(); byId('wafDiscard').hide(); render(); byId('wafUpdated').text('Unsaved edits discarded.'); });
+    byId('wafRefresh').on('click', function() { refresh(); });
+    byId('wafDiscard').on('click', function() { if (savesInProgress || bulkSaving) return; dirtyRoutes.clear(); saveErrors.clear(); showSaveErrors(); updateSaveControls(); render(false); byId('wafUpdated').text('Unsaved edits discarded.'); });
+    byId('wafSaveAll').on('click', async function() {
+        if (bulkSaving || savesInProgress || !dirtyRoutes.size) return;
+        bulkSaving = true; updateSaveControls();
+        for (const route of Array.from(dirtyRoutes)) {
+            const save = routeSavers.get(route);
+            if (save) await save();
+        }
+        bulkSaving = false; updateSaveControls();
+        if (refreshNeeded) { refreshNeeded = false; refresh({preserveEdits: true}); }
+    });
     byId('wafOpenRoutes').on('click', function() { openTabById('httprp'); });
     byId('wafFilterRoute').on('change', renderEvents);
     byId('wafFilterAction').on('change', renderEvents);

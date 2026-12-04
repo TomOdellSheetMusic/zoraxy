@@ -13,6 +13,8 @@ tab displays configured and effective route modes, inspection coverage, top
 clients and filterable recent events. Its Route protection section can update
 the WAF mode, application package, rule-ID exclusions and exact-path exclusions
 for host routes and the default route without replacing unrelated route fields.
+Save all applies changed routes individually; successful saves remain applied
+if another route fails, and failed edits remain available for correction.
 Top IP counts are distinct requests with at least one match; a request can have
 multiple event rows. Events are not persisted and are lost when a route is
 reloaded or the process restarts. Rule-ID exclusions disable each listed rule
