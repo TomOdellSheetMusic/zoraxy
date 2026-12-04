@@ -328,12 +328,13 @@ type replayBody struct {
 
 func (e *Engine) add(v Event) {
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if len(e.events) >= 1000 {
 		copy(e.events, e.events[1:])
 		e.events = e.events[:999]
 	}
 	e.events = append(e.events, v)
+	e.mu.Unlock()
+	emitAuditEvent(v)
 }
 func (e *Engine) Events() []Event {
 	e.mu.Lock()
