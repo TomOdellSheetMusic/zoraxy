@@ -111,7 +111,7 @@
             <thead><tr><th>Route</th><th>Configured mode</th><th>Effective mode</th><th>Application exclusions</th><th>Rule exclusions</th><th>Exact-path exclusions</th><th>Actions</th></tr></thead>
             <tbody id="wafRouteRows"><tr><td colspan="7">Loading…</td></tr></tbody>
         </table></div>
-        <small>Rule exclusions are comma-separated IDs applied to the whole route. For exact-path exclusions, enter one rule ID and path per line, for example <code>930130 /web/config.json</code>. Do not include query strings.</small>
+        <small>Rule exclusions are comma-separated IDs applied to the whole route. Rules 949110 and 949111 evaluate the anomaly score and cannot be excluded; exclude the individual matching rule instead. For exact-path exclusions, enter one rule ID and path per line, for example <code>930130 /web/config.json</code>. Do not include query strings.</small>
         <div style="margin-top: 1em; text-align: right;">
             <button type="button" class="ui basic button" id="wafSaveAll" disabled><i class="green save icon"></i> Save all changes</button>
         </div>

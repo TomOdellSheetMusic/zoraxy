@@ -60,3 +60,26 @@ func TestTopWAFClientsCountsRequests(t *testing.T) {
 		t.Fatalf("unexpected counts: %+v", top)
 	}
 }
+
+func TestWAFRuleExclusions(t *testing.T) {
+	for _, tc := range []struct {
+		input string
+		want  string
+	}{
+		{"930130, 942100, 930130", ""},
+		{"949110", "anomaly score"},
+		{"949111", "anomaly score"},
+		{"not-a-rule", "invalid CRS rule ID"},
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/", strings.NewReader(url.Values{"wafExcludedRuleIDs": {tc.input}}.Encode()))
+		r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		ids, err := parseWAFExcludedRules(r)
+		if tc.want == "" {
+			if err != nil || len(ids) != 2 || ids[0] != 930130 || ids[1] != 942100 {
+				t.Fatalf("%q: ids=%v err=%v", tc.input, ids, err)
+			}
+		} else if err == nil || !strings.Contains(err.Error(), tc.want) {
+			t.Fatalf("%q: expected %q, got %v", tc.input, tc.want, err)
+		}
+	}
+}

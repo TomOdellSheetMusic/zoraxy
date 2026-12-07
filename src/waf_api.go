@@ -59,7 +59,10 @@ func parseWAFExcludedRules(r *http.Request) ([]int, error) {
 	seen := map[int]bool{}
 	for _, part := range parts {
 		id, err := strconv.Atoi(strings.TrimSpace(part))
-		if err != nil || id < 900000 || id > 999999 || id == 949110 || id == 949111 {
+		if id == 949110 || id == 949111 {
+			return nil, fmt.Errorf("rule %d evaluates the CRS anomaly score and cannot be excluded; exclude the individual matching rule instead", id)
+		}
+		if err != nil || id < 900000 || id > 999999 {
 			return nil, fmt.Errorf("invalid CRS rule ID %q", part)
 		}
 		if !seen[id] {
