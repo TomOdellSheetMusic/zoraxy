@@ -32,6 +32,7 @@ func LocalStore() *Store { return localStore.Load() }
 
 const retentionCount = 10000
 const retentionAge = 30 * 24 * time.Hour
+const flushInterval = 10 * time.Second
 
 func OpenStore(path string) (*Store, error) {
 	db, err := bolt.Open(path, 0600, &bolt.Options{Timeout: time.Second})
@@ -66,7 +67,7 @@ func (s *Store) Add(e Event) {
 
 func (s *Store) worker() {
 	defer close(s.done)
-	ticker := time.NewTicker(time.Second)
+	ticker := time.NewTicker(flushInterval)
 	defer ticker.Stop()
 	batch := make([]Event, 0, 256)
 	flush := func() {
@@ -91,8 +92,7 @@ func (s *Store) worker() {
 			}
 		case <-ticker.C:
 			flush()
-			// Expired entries are removed during writes and on reads, so idle
-			// instances need not write to disk every second.
+			// Idle instances do not write to disk merely to check expiry.
 		}
 	}
 }

@@ -288,7 +288,7 @@ func TestWAFProcess(t *testing.T) {
 		t.Fatalf("websocket echo: %v", err)
 	}
 	// Events are persisted in batches, so allow a short time for the writer.
-	deadline := time.Now().Add(5 * time.Second)
+	deadline := time.Now().Add(15 * time.Second)
 	for {
 		check, err := client.Get(admin + "/api/proxy/waf/events?route=detect.test")
 		if err != nil {
