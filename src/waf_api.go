@@ -7,6 +7,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"imuslab.com/zoraxy/mod/dynamicproxy"
 	"imuslab.com/zoraxy/mod/dynamicproxy/waf"
@@ -281,6 +282,25 @@ func HandleWAFEvents(w http.ResponseWriter, r *http.Request) {
 		add(dynamicProxyRouter.Root)
 	}
 	sort.Slice(routes, func(i, j int) bool { return routes[i].Route < routes[j].Route })
+	storage := struct {
+		Persistent bool   `json:"persistent"`
+		Dropped    uint64 `json:"dropped"`
+		Errors     uint64 `json:"errors"`
+	}{}
+	if store := waf.LocalStore(); store != nil {
+		storage.Dropped, storage.Errors = store.Dropped(), store.Errors()
+		if saved, err := store.Snapshot(time.Now()); err == nil {
+			storage.Persistent = true
+			events = events[:0]
+			for _, event := range saved {
+				if route == "" || event.Route == route {
+					events = append(events, event)
+				}
+			}
+		} else {
+			storage.Errors++
+		}
+	}
 	sort.SliceStable(events, func(i, j int) bool { return events[i].Time.Before(events[j].Time) })
 	top := topWAFClients(events)
 	total := len(events)
@@ -290,10 +310,11 @@ func HandleWAFEvents(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	_ = json.NewEncoder(w).Encode(struct {
-		Events []waf.Event                   `json:"events"`
-		Top    []wafIPCount                  `json:"top_ips"`
-		Total  int                           `json:"total"`
-		Stats  waf.Stats                     `json:"inspection"`
-		Routes []dynamicproxy.WAFRouteStatus `json:"routes"`
-	}{events, top, total, stats, routes})
+		Events  []waf.Event                   `json:"events"`
+		Top     []wafIPCount                  `json:"top_ips"`
+		Total   int                           `json:"total"`
+		Stats   waf.Stats                     `json:"inspection"`
+		Routes  []dynamicproxy.WAFRouteStatus `json:"routes"`
+		Storage any                           `json:"storage"`
+	}{events, top, total, stats, routes, storage})
 }

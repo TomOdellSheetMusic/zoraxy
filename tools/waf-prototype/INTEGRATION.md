@@ -68,6 +68,19 @@ forwarding. Root proxy/static forwarding has an independent WAF call. These
 paths do not cover response bodies. Runtime counters are per-engine and reset on
 route reload; they cannot be used as durable audit records.
 
+WAF rule events are also kept in `waf-events.db` under the configuration
+directory. The separate bbolt database stores only the event fields (including
+client IP, route, rule, action and available scores), not bodies, headers or
+URLs. Writes are batched every second or 256 events; a bounded queue drops
+events instead of delaying proxy requests, and the dashboard reports drops or
+write errors. Unflushed events can be lost on abrupt termination. The dashboard
+shows at most 30 days and 10,000 retained rule events; older records are removed
+on subsequent writes. bbolt reuses free pages but its file need not shrink and
+has no strict byte-size limit; deletion is not secure erasure. The file is
+created with mode 0600 where supported; on Windows, protect the configuration
+directory with appropriate filesystem ACLs. Restricted administrative access
+to the Zoraxy interface is also required.
+
 Events use the access controller's client-IP resolver: untrusted direct peers
 cannot supply the IP in forwarding headers. When a trusted upstream is enabled,
 it must sanitize or replace forwarded headers: the existing resolver takes the

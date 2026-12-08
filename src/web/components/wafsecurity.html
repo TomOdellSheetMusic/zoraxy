@@ -60,9 +60,10 @@
 
     <div class="ui warning message">
         <div class="header">Experimental protection</div>
-        Events and counters are held locally in memory and reset when a route reloads or Zoraxy restarts. Large, streaming and unsupported request bodies may pass without body inspection. Special routes, redirects and requests handled before the WAF are outside this view.
+        Coverage counters reset when a route reloads or Zoraxy restarts. Large, streaming and unsupported request bodies may pass without body inspection. Special routes, redirects and requests handled before the WAF are outside this view.
     </div>
     <div id="wafLoadError" class="ui negative message" role="alert" style="display:none;"></div>
+    <div id="wafStorage" class="ui message" role="status">Loading event storage status…</div>
 
     <div id="wafSummary">
         <div class="column"><div class="waf-stat-card"><span class="waf-stat-label">Requests reaching WAF</span><span class="waf-stat-value" id="wafInspected">—</span></div></div>
@@ -106,7 +107,7 @@
 
     <div class="ui segment">
         <h3>Route protection</h3>
-        <p>Change WAF settings for each route below. Saving reinitializes that route's WAF and clears its in-memory events and coverage counters. Application packages apply to the entire route, including virtual directories.</p>
+        <p>Change WAF settings for each route below. Saving reinitializes that route's WAF and clears its coverage counters. Application packages apply to the entire route, including virtual directories.</p>
         <div id="wafSaveErrors" class="ui negative message" role="alert" style="display:none;"></div>
         <div class="ui small form waf-table-wrap"><table class="ui unstackable compact celled striped table waf-route-table">
             <thead><tr><th>Route</th><th>Configured mode</th><th>Effective mode</th><th>Application exclusions</th><th>Rule exclusions</th><th>Exact-path exclusions</th><th>Actions</th></tr></thead>
@@ -228,6 +229,9 @@
     }
     function render(preserveEditors) {
         if (!data) return;
+        const storage = data.storage || {};
+        const storageMessage = storage.persistent ? 'Showing locally saved events from the past 30 days, up to 10,000 rule events. Older records are removed on later writes. Recent events may take a second to appear.' : 'Event database unavailable: events are held in memory and will be lost on route reload or restart.';
+        byId('wafStorage').toggleClass('warning', !storage.persistent || !!storage.dropped || !!storage.errors).text(storageMessage + ((storage.dropped || storage.errors) ? ' Events lost: ' + number(storage.dropped) + '; storage errors: ' + number(storage.errors) + '.' : ''));
         const events = Array.isArray(data.events) ? data.events : [];
         const stats = data.inspection || {};
         const matched = new Set(), blocked = new Set();
