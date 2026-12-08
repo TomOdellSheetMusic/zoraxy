@@ -98,10 +98,10 @@
             <div class="seven wide field"><label for="wafFilterSearch">Search client IP, rule ID or reason</label><input id="wafFilterSearch" type="search" placeholder="e.g. 930130 or 192.0.2.1"></div>
         </div></div>
         <div class="waf-table-wrap"><table class="ui unstackable compact celled table">
-            <thead><tr><th>Time</th><th>Client IP</th><th>Route</th><th>Matching rules</th><th>Threshold</th><th>Action</th><th>Body inspected</th></tr></thead>
+            <thead><tr><th>Time</th><th>Client IP</th><th>Route</th><th>Matching rules</th><th>Score / threshold</th><th>Action</th><th>Body inspected</th></tr></thead>
             <tbody id="wafEventRows"><tr><td colspan="7">Loading…</td></tr></tbody>
         </table></div>
-        <small>Rule 949110 reports that the inbound anomaly threshold was reached; it is not a separate attack. Numeric scores are not currently recorded. The newest 1,000 rule events are loaded, so a request at the retention boundary may have incomplete matches. Older events without a request ID remain separate. Request bodies, headers and URLs are not displayed.</small>
+        <small>The score is the CRS blocking anomaly score for the inspected parts of the request. Rule 949110 reports that the inbound threshold was reached; it is not a separate attack. Scores are unavailable for older events and some interrupted requests. The newest 1,000 rule events are loaded, so a request at the retention boundary may have incomplete matches. Request bodies, headers and URLs are not displayed.</small>
     </div>
 
     <div class="ui segment">
@@ -290,7 +290,9 @@
             const time = Number.isNaN(date.getTime()) ? event.time : date.toLocaleString();
             const actionLabel = event.action === 'skipped' ? 'Skipped' : (event.blocked ? 'Blocked' : 'Detected');
             const rules = Array.from(group.rules, ([id, reason]) => id + ': ' + reason).join('; ') || 'No individual rule in loaded events';
-            body.append(cells($('<tr>'), [time, event.client_ip || '—', event.route || '—', rules, group.thresholds.size ? 'Reached (' + Array.from(group.thresholds).join(', ') + ')' : 'Not shown', actionLabel, event.body_inspected ? 'Yes' : 'No']));
+            const score = Number.isInteger(event.anomaly_score) && Number.isInteger(event.score_threshold) ? event.anomaly_score + ' / ' + event.score_threshold : 'Unavailable';
+            const threshold = group.thresholds.size ? score + ' (reached)' : score;
+            body.append(cells($('<tr>'), [time, event.client_ip || '—', event.route || '—', rules, threshold, actionLabel, event.body_inspected ? 'Yes' : 'No']));
         });
     }
     function refresh(options) {

@@ -92,6 +92,37 @@ func TestDetectionAndBodyReplay(t *testing.T) {
 		t.Fatalf("missing CRS detection: %+v", e.Events())
 	}
 }
+
+func TestCRSAnomalyScore(t *testing.T) {
+	for _, blocking := range []bool{false, true} {
+		t.Run(fmt.Sprintf("blocking=%t", blocking), func(t *testing.T) {
+			e, err := New(Config{Blocking: blocking})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := httptest.NewRequest("POST", "http://example.test/", strings.NewReader("q=%27+OR+1%3D1--"))
+			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+			r.Header.Set("User-Agent", "test")
+			blocked, err := e.Inspect(r, "192.0.2.1", "example.test")
+			if err != nil || blocked != blocking {
+				t.Fatalf("blocked=%v err=%v", blocked, err)
+			}
+			found := false
+			for _, event := range e.Events() {
+				if event.RuleID != 949110 {
+					continue
+				}
+				found = true
+				if event.AnomalyScore == nil || event.ScoreThreshold == nil || *event.ScoreThreshold != 5 || *event.AnomalyScore < *event.ScoreThreshold {
+					t.Fatalf("incorrect CRS score: %+v", event)
+				}
+			}
+			if !found {
+				t.Fatal("missing threshold event")
+			}
+		})
+	}
+}
 func TestLargeAndUnknownBodiesUntouched(t *testing.T) {
 	e, err := New()
 	if err != nil {

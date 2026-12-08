@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +17,7 @@ import (
 	plugins "github.com/corazawaf/coraza-coreruleset/plugins"
 	rules "github.com/corazawaf/coraza-coreruleset/v4"
 	"github.com/corazawaf/coraza/v3"
+	"github.com/corazawaf/coraza/v3/experimental/plugins/plugintypes"
 	"github.com/corazawaf/coraza/v3/types"
 	"github.com/google/uuid"
 )
@@ -38,15 +40,17 @@ var presets = map[string]bool{"nextcloud": true, "wordpress": true, "drupal": tr
 func ValidPreset(name string) bool { return name == "" || presets[name] }
 
 type Event struct {
-	RequestID     string    `json:"request_id"`
-	Time          time.Time `json:"time"`
-	ClientIP      string    `json:"client_ip"`
-	Route         string    `json:"route"`
-	RuleID        int       `json:"rule_id"`
-	Reason        string    `json:"reason"`
-	Blocked       bool      `json:"blocked"`
-	BodyInspected bool      `json:"body_inspected"`
-	Action        string    `json:"action"`
+	RequestID      string    `json:"request_id"`
+	Time           time.Time `json:"time"`
+	ClientIP       string    `json:"client_ip"`
+	Route          string    `json:"route"`
+	RuleID         int       `json:"rule_id"`
+	Reason         string    `json:"reason"`
+	Blocked        bool      `json:"blocked"`
+	BodyInspected  bool      `json:"body_inspected"`
+	Action         string    `json:"action"`
+	AnomalyScore   *int      `json:"anomaly_score,omitempty"`
+	ScoreThreshold *int      `json:"score_threshold,omitempty"`
 }
 type Engine struct {
 	waf               coraza.WAF
@@ -278,8 +282,22 @@ func (e *Engine) Inspect(r *http.Request, client, route string) (bool, error) {
 	if inspected {
 		e.bodyInspected.Add(1)
 	}
+	// An early interruption can precede CRS score aggregation. Only report an
+	// interrupted transaction's score if the threshold evaluation actually ran.
+	matches := tx.MatchedRules()
+	scoreAvailable := interruption == nil
+	for _, m := range matches {
+		if m.Rule().ID() == 949110 || m.Rule().ID() == 949111 {
+			scoreAvailable = true
+		}
+	}
+	var score, threshold *int
+	if scoreAvailable {
+		score = transactionNumber(tx, "blocking_inbound_anomaly_score")
+		threshold = transactionNumber(tx, "inbound_anomaly_score_threshold")
+	}
 	// Rule metadata messages are static, unlike matched data and expanded messages.
-	for _, m := range tx.MatchedRules() {
+	for _, m := range matches {
 		// Coraza v3 exposes Log on its implementation, though not in the interface.
 		// If a future version omits it, omit the match rather than expose nolog data.
 		if !isLoggable(m) {
@@ -290,11 +308,31 @@ func (e *Engine) Inspect(r *http.Request, client, route string) (bool, error) {
 			if interruption != nil {
 				action = "blocked"
 			}
-			e.add(Event{Time: time.Now().UTC(), RequestID: requestID, ClientIP: client, Route: route, RuleID: m.Rule().ID(), Reason: ruleReason(m.Rule().ID()), Blocked: interruption != nil, BodyInspected: inspected, Action: action})
+			e.add(Event{Time: time.Now().UTC(), RequestID: requestID, ClientIP: client, Route: route, RuleID: m.Rule().ID(), Reason: ruleReason(m.Rule().ID()), Blocked: interruption != nil, BodyInspected: inspected, Action: action, AnomalyScore: score, ScoreThreshold: threshold})
 		}
 	}
 	tx.ProcessLogging()
 	return interruption != nil, nil
+}
+
+// Coraza exposes transaction variables through its experimental plugin API.
+// Treat unavailable or malformed values as unknown; never copy request data.
+func transactionNumber(tx types.Transaction, name string) *int {
+	provider, ok := tx.(interface {
+		Variables() plugintypes.TransactionVariables
+	})
+	if !ok || provider.Variables() == nil || provider.Variables().TX() == nil {
+		return nil
+	}
+	values := provider.Variables().TX().Get(name)
+	if len(values) != 1 {
+		return nil
+	}
+	n, err := strconv.Atoi(values[0])
+	if err != nil || n < 0 || n > 1000000 {
+		return nil
+	}
+	return &n
 }
 
 func isLoggable(match interface{}) bool {
