@@ -33,6 +33,32 @@ func TestStorePersistenceAndRetention(t *testing.T) {
 	}
 }
 
+func TestStoreBatchesLowVolumeAndFlushesOnClose(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "waf.db")
+	s, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Add(Event{Time: time.Now(), ClientIP: "192.0.2.1", RuleID: 930130})
+	time.Sleep(1200 * time.Millisecond)
+	events, err := s.Snapshot(time.Now())
+	if err != nil || len(events) != 0 {
+		t.Fatalf("event flushed too early: %+v, %v", events, err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	events, err = s.Snapshot(time.Now())
+	if err != nil || len(events) != 1 {
+		t.Fatalf("shutdown did not flush: %+v, %v", events, err)
+	}
+}
+
 func TestStoreRecordsWAFMatches(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "waf.db")
 	s, err := OpenStore(path)
