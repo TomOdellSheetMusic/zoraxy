@@ -35,7 +35,7 @@ included. The Nextcloud preset has only synthetic WebDAV and attack coverage;
 its various real Nextcloud applications and clients have not been tested here.
 The upstream iOS upload workaround remains at its default disabled setting.
 
-Only known-length form or JSON bodies up to 64 KiB are buffered for inspection;
+Only known-length form or JSON bodies up to 256 KiB are buffered for inspection;
 other bodies are forwarded without inspection. A maximum of 16 concurrent
 inspections is allowed per engine; exhaustion increments a coverage counter and
 skips inspection in detection mode, and returns HTTP 503 in blocking mode.

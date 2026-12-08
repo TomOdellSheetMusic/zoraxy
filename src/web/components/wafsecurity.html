@@ -89,7 +89,8 @@
     </div>
 
     <div class="ui segment">
-        <h3>Recent rule matches</h3>
+        <h3>Recent requests with rule matches</h3>
+        <p>Each row represents one request. A rule match is a signal, not proof of an attack; legitimate traffic can trigger rules. Review repeated or unexpected requests and any blocked requests that affect an application.</p>
         <p id="wafEventSummary">Loading…</p>
         <div class="ui stackable form"><div class="fields">
             <div class="five wide field"><label for="wafFilterRoute">Route</label><select id="wafFilterRoute"><option value="">All routes</option></select></div>
@@ -97,10 +98,10 @@
             <div class="seven wide field"><label for="wafFilterSearch">Search client IP, rule ID or reason</label><input id="wafFilterSearch" type="search" placeholder="e.g. 930130 or 192.0.2.1"></div>
         </div></div>
         <div class="waf-table-wrap"><table class="ui unstackable compact celled table">
-            <thead><tr><th>Time</th><th>Client IP</th><th>Route</th><th>Rule</th><th>Reason</th><th>Action</th><th>Body inspected</th></tr></thead>
+            <thead><tr><th>Time</th><th>Client IP</th><th>Route</th><th>Matching rules</th><th>Threshold</th><th>Action</th><th>Body inspected</th></tr></thead>
             <tbody id="wafEventRows"><tr><td colspan="7">Loading…</td></tr></tbody>
         </table></div>
-        <small>Rule matches are separate rows; several rows can belong to one request. The most recent 1,000 retained events are shown. Request bodies, headers and URLs are not displayed.</small>
+        <small>Rule 949110 reports that the inbound anomaly threshold was reached; it is not a separate attack. Numeric scores are not currently recorded. The newest 1,000 rule events are loaded, so a request at the retention boundary may have incomplete matches. Older events without a request ID remain separate. Request bodies, headers and URLs are not displayed.</small>
     </div>
 
     <div class="ui segment">
@@ -266,19 +267,30 @@
         const route = byId('wafFilterRoute').val();
         const action = byId('wafFilterAction').val();
         const search = (byId('wafFilterSearch').val() || '').trim().toLowerCase();
-        const events = (data.events || []).slice().reverse().filter(event => {
+        const groups = new Map();
+        (data.events || []).slice().reverse().forEach((event, index) => {
+            const key = event.request_id || ('legacy-' + index);
+            if (!groups.has(key)) groups.set(key, {event: event, rules: new Map(), threshold: false});
+            const group = groups.get(key);
+            if (event.rule_id === 949110 || event.rule_id === 949111) group.threshold = true;
+            else if (event.rule_id) group.rules.set(event.rule_id, event.reason || 'Rule matched');
+        });
+        const requests = Array.from(groups.values()).filter(group => {
+            const event = group.event;
             const eventAction = event.action || (event.blocked ? 'blocked' : 'detected');
-            const text = [event.client_ip, event.rule_id, event.reason].join(' ').toLowerCase();
+            const text = [event.client_ip, ...Array.from(group.rules, ([id, reason]) => id + ' ' + reason), group.threshold ? '949110 949111 anomaly threshold' : ''].join(' ').toLowerCase();
             return (!route || event.route === route) && (!action || eventAction === action) && (!search || text.includes(search));
         });
         const body = byId('wafEventRows').empty();
-        byId('wafEventSummary').text('Showing ' + number(events.length) + ' of ' + number((data.events || []).length) + ' loaded events; ' + number(data.total) + ' retained across routes.');
-        if (!events.length) { emptyRow(body, 7, 'No events match these filters.'); return; }
-        events.forEach(event => {
+        byId('wafEventSummary').text('Showing ' + number(requests.length) + ' requests from ' + number((data.events || []).length) + ' loaded rule events; ' + number(data.total) + ' events retained across routes.');
+        if (!requests.length) { emptyRow(body, 7, 'No requests match these filters.'); return; }
+        requests.forEach(group => {
+            const event = group.event;
             const date = new Date(event.time);
             const time = Number.isNaN(date.getTime()) ? event.time : date.toLocaleString();
             const actionLabel = event.action === 'skipped' ? 'Skipped' : (event.blocked ? 'Blocked' : 'Detected');
-            body.append(cells($('<tr>'), [time, event.client_ip || '—', event.route || '—', event.rule_id || '—', event.reason || '—', actionLabel, event.body_inspected ? 'Yes' : 'No']));
+            const rules = Array.from(group.rules, ([id, reason]) => id + ': ' + reason).join('; ') || 'No individual rule in loaded events';
+            body.append(cells($('<tr>'), [time, event.client_ip || '—', event.route || '—', rules, group.threshold ? 'Reached' : 'Not shown', actionLabel, event.body_inspected ? 'Yes' : 'No']));
         });
     }
     function refresh(options) {

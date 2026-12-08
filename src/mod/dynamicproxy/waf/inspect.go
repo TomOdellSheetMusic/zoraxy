@@ -20,7 +20,7 @@ import (
 	"github.com/google/uuid"
 )
 
-const maxBody = 64 << 10
+const maxBody = 256 << 10
 
 type combinedFS struct{}
 

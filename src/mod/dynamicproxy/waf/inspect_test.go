@@ -2,6 +2,7 @@ package waf
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -111,6 +112,39 @@ func TestLargeAndUnknownBodiesUntouched(t *testing.T) {
 	}
 	if e.Stats().BodySkipped != 2 {
 		t.Fatalf("missing body coverage counts: %+v", e.Stats())
+	}
+}
+
+func TestBodyInspectionLimitAndReplay(t *testing.T) {
+	for _, contentType := range []string{"application/json", "application/x-www-form-urlencoded"} {
+		for _, size := range []int{64<<10 + 1, maxBody, maxBody + 1} {
+			t.Run(fmt.Sprintf("%s/%d", contentType, size), func(t *testing.T) {
+				e, err := New()
+				if err != nil {
+					t.Fatal(err)
+				}
+				body := "{\"data\":\"" + strings.Repeat("x", size-11) + "\"}"
+				if contentType != "application/json" {
+					body = "data=" + strings.Repeat("x", size-5)
+				}
+				r := httptest.NewRequest("POST", "http://example.test/", strings.NewReader(body))
+				r.Header.Set("Content-Type", contentType)
+				if _, err := e.Inspect(r, "192.0.2.1", "example.test"); err != nil {
+					t.Fatal(err)
+				}
+				got, err := io.ReadAll(r.Body)
+				if err != nil || string(got) != body {
+					t.Fatalf("body changed: %v", err)
+				}
+				stats := e.Stats()
+				if size <= maxBody && (stats.BodyInspected != 1 || stats.BodySkipped != 0) {
+					t.Fatalf("body not inspected: %+v", stats)
+				}
+				if size > maxBody && (stats.BodyInspected != 0 || stats.BodySkipped != 1) {
+					t.Fatalf("body not skipped: %+v", stats)
+				}
+			})
+		}
 	}
 }
 
