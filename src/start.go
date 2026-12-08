@@ -27,6 +27,7 @@ import (
 	"imuslab.com/zoraxy/mod/dynamicproxy/errorpage"
 	"imuslab.com/zoraxy/mod/dynamicproxy/loadbalance"
 	"imuslab.com/zoraxy/mod/dynamicproxy/redirection"
+	"imuslab.com/zoraxy/mod/dynamicproxy/waf"
 	"imuslab.com/zoraxy/mod/forwardproxy"
 	"imuslab.com/zoraxy/mod/geodb"
 	"imuslab.com/zoraxy/mod/info/hardwareinfo"
@@ -125,6 +126,11 @@ func startupSequence() {
 	//Create tmp folder and conf folder
 	os.MkdirAll(TMP_FOLDER, 0775)
 	os.MkdirAll(CONF_HTTP_PROXY, 0775)
+	if store, err := waf.OpenStore(filepath.Join(CONF_FOLDER, "waf-events.db")); err != nil {
+		SystemWideLogger.Println("WAF event database unavailable; events remain in memory: " + err.Error())
+	} else {
+		waf.SetStore(store)
+	}
 
 	//Create an auth agent
 	sessionKey, err := auth.GetSessionKey(sysdb, SystemWideLogger)
@@ -479,6 +485,12 @@ func finalSequence() {
 
 /* Shutdown Sequence */
 func ShutdownSeq() {
+	if store := waf.LocalStore(); store != nil {
+		waf.SetStore(nil)
+		if err := store.Close(); err != nil {
+			log.Printf("WAF event database close: %v", err)
+		}
+	}
 	SystemWideLogger.Println("Shutting down " + SYSTEM_NAME)
 	SystemWideLogger.Println("Closing Netstats Listener")
 	if netstatBuffers != nil {

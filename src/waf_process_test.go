@@ -287,6 +287,36 @@ func TestWAFProcess(t *testing.T) {
 	if err != nil || string(data) != "hello" {
 		t.Fatalf("websocket echo: %v", err)
 	}
+	// Events are persisted in batches, so allow a short time for the writer.
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		check, err := client.Get(admin + "/api/proxy/waf/events?route=detect.test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var snapshot struct {
+			Events []waf.Event `json:"events"`
+		}
+		err = json.NewDecoder(check.Body).Decode(&snapshot)
+		check.Body.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		ready := false
+		for _, event := range snapshot.Events {
+			if event.RuleID == 942100 {
+				ready = true
+				break
+			}
+		}
+		if ready {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("persisted WAF event did not appear")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
 	resp, err = client.Get(admin + "/api/proxy/waf/events?route=detect.test")
 	if err != nil {
 		t.Fatal(err)

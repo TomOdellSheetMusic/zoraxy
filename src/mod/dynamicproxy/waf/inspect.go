@@ -365,6 +365,9 @@ type replayBody struct {
 }
 
 func (e *Engine) add(v Event) {
+	if store := LocalStore(); store != nil {
+		store.Add(v)
+	}
 	e.mu.Lock()
 	if len(e.events) >= 1000 {
 		copy(e.events, e.events[1:])
