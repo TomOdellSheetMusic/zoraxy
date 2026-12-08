@@ -270,15 +270,15 @@
         const groups = new Map();
         (data.events || []).slice().reverse().forEach((event, index) => {
             const key = event.request_id || ('legacy-' + index);
-            if (!groups.has(key)) groups.set(key, {event: event, rules: new Map(), threshold: false});
+            if (!groups.has(key)) groups.set(key, {event: event, rules: new Map(), thresholds: new Set()});
             const group = groups.get(key);
-            if (event.rule_id === 949110 || event.rule_id === 949111) group.threshold = true;
+            if (event.rule_id === 949110 || event.rule_id === 949111) group.thresholds.add(event.rule_id);
             else if (event.rule_id) group.rules.set(event.rule_id, event.reason || 'Rule matched');
         });
         const requests = Array.from(groups.values()).filter(group => {
             const event = group.event;
             const eventAction = event.action || (event.blocked ? 'blocked' : 'detected');
-            const text = [event.client_ip, ...Array.from(group.rules, ([id, reason]) => id + ' ' + reason), group.threshold ? '949110 949111 anomaly threshold' : ''].join(' ').toLowerCase();
+            const text = [event.client_ip, ...Array.from(group.rules, ([id, reason]) => id + ' ' + reason), ...group.thresholds, group.thresholds.size ? 'anomaly threshold' : ''].join(' ').toLowerCase();
             return (!route || event.route === route) && (!action || eventAction === action) && (!search || text.includes(search));
         });
         const body = byId('wafEventRows').empty();
@@ -290,7 +290,7 @@
             const time = Number.isNaN(date.getTime()) ? event.time : date.toLocaleString();
             const actionLabel = event.action === 'skipped' ? 'Skipped' : (event.blocked ? 'Blocked' : 'Detected');
             const rules = Array.from(group.rules, ([id, reason]) => id + ': ' + reason).join('; ') || 'No individual rule in loaded events';
-            body.append(cells($('<tr>'), [time, event.client_ip || '—', event.route || '—', rules, group.threshold ? 'Reached' : 'Not shown', actionLabel, event.body_inspected ? 'Yes' : 'No']));
+            body.append(cells($('<tr>'), [time, event.client_ip || '—', event.route || '—', rules, group.thresholds.size ? 'Reached (' + Array.from(group.thresholds).join(', ') + ')' : 'Not shown', actionLabel, event.body_inspected ? 'Yes' : 'No']));
         });
     }
     function refresh(options) {
