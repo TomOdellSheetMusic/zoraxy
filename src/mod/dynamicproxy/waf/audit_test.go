@@ -48,3 +48,17 @@ func TestAuditQueueDoesNotBlock(t *testing.T) {
 		t.Fatal("queue overflow not counted")
 	}
 }
+
+func TestDetectionModeDoesNotEmitAudit(t *testing.T) {
+	old := auditEvents
+	defer func() { auditEvents = old }()
+	auditEvents = make(chan Event, 2)
+	emitAuditEvent(Event{Mode: "detection", Action: "detected"})
+	if len(auditEvents) != 0 {
+		t.Fatal("detection-only event sent to external audit feed")
+	}
+	emitAuditEvent(Event{Mode: "blocking", Action: "blocked", Blocked: true})
+	if len(auditEvents) != 1 {
+		t.Fatal("blocking event missing from audit feed")
+	}
+}

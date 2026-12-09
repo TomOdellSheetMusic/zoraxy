@@ -81,6 +81,12 @@ created with mode 0600 where supported; on Windows, protect the configuration
 directory with appropriate filesystem ACLs. Restricted administrative access
 to the Zoraxy interface is also required.
 
+New events record whether the route was in detection or blocking mode. The
+dashboard can clear detection-mode history without clearing blocking-mode or
+legacy events, whose mode is unknown. The WAF does not ban IPs and does not send
+detection-only events to its optional syslog feed. Clearing local history does
+not remove existing bans or previously exported logs from external systems.
+
 Events use the access controller's client-IP resolver: untrusted direct peers
 cannot supply the IP in forwarding headers. When a trusted upstream is enabled,
 it must sanitize or replace forwarded headers: the existing resolver takes the

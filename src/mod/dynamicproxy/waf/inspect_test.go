@@ -113,6 +113,13 @@ func TestCRSAnomalyScore(t *testing.T) {
 					continue
 				}
 				found = true
+				wantMode := "detection"
+				if blocking {
+					wantMode = "blocking"
+				}
+				if event.Mode != wantMode {
+					t.Fatalf("mode = %q, want %q", event.Mode, wantMode)
+				}
 				if event.AnomalyScore == nil || event.ScoreThreshold == nil || *event.ScoreThreshold != 5 || *event.AnomalyScore < *event.ScoreThreshold {
 					t.Fatalf("incorrect CRS score: %+v", event)
 				}
@@ -121,6 +128,15 @@ func TestCRSAnomalyScore(t *testing.T) {
 				t.Fatal("missing threshold event")
 			}
 		})
+	}
+}
+
+func TestClearInMemoryDetectionEvents(t *testing.T) {
+	e := &Engine{events: []Event{{Mode: "detection"}, {Mode: "blocking"}, {}}}
+	e.ClearDetectionEvents()
+	got := e.Events()
+	if len(got) != 2 || got[0].Mode != "blocking" || got[1].Mode != "" {
+		t.Fatalf("unexpected remaining events: %+v", got)
 	}
 }
 func TestLargeAndUnknownBodiesUntouched(t *testing.T) {

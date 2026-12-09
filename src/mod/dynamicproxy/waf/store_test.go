@@ -127,3 +127,36 @@ func TestStoreCountLimit(t *testing.T) {
 		t.Fatalf("count=%d err=%v", len(got), err)
 	}
 }
+
+func TestClearDetectionEventsPreservesBlockingAndLegacy(t *testing.T) {
+	s, err := OpenStore(filepath.Join(t.TempDir(), "waf.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	now := time.Now()
+	s.Add(Event{Time: now, RuleID: 1, Mode: "detection", Action: "detected"})
+	s.Add(Event{Time: now, RuleID: 2, Mode: "blocking", Action: "blocked", Blocked: true})
+	s.Add(Event{Time: now, RuleID: 3, Mode: "blocking", Action: "detected"})
+	s.Add(Event{Time: now, RuleID: 4, Action: "detected"})
+	if err := s.ClearDetectionEvents(); err != nil {
+		t.Fatal(err)
+	}
+	events, err := s.Snapshot(now)
+	if err != nil || len(events) != 3 {
+		t.Fatalf("events=%+v err=%v", events, err)
+	}
+	for _, event := range events {
+		if event.Mode == "detection" {
+			t.Fatalf("detection retained: %+v", event)
+		}
+	}
+	s.Add(Event{Time: now, RuleID: 5, Mode: "detection"})
+	if err := s.ClearDetectionEvents(); err != nil {
+		t.Fatal(err)
+	}
+	events, err = s.Snapshot(now)
+	if err != nil || len(events) != 3 {
+		t.Fatalf("pending detection reappeared: %+v err=%v", events, err)
+	}
+}
