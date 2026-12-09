@@ -16,12 +16,17 @@ import (
 // the bounded queue may drop events rather than delay proxy requests.
 type Store struct {
 	db      *bolt.DB
-	queue   chan Event
+	queue   chan storeItem
 	done    chan struct{}
 	dropped atomic.Uint64
 	errors  atomic.Uint64
 	mu      sync.RWMutex
 	closed  bool
+}
+
+type storeItem struct {
+	event Event
+	clear chan error
 }
 
 var eventBucket = []byte("events")
@@ -47,7 +52,7 @@ func OpenStore(path string) (*Store, error) {
 		db.Close()
 		return nil, err
 	}
-	s := &Store{db: db, queue: make(chan Event, 2048), done: make(chan struct{})}
+	s := &Store{db: db, queue: make(chan storeItem, 2048), done: make(chan struct{})}
 	go s.worker()
 	return s, nil
 }
@@ -59,7 +64,7 @@ func (s *Store) Add(e Event) {
 		return
 	}
 	select {
-	case s.queue <- e:
+	case s.queue <- storeItem{event: e}:
 	default:
 		s.dropped.Add(1)
 	}
@@ -81,12 +86,17 @@ func (s *Store) worker() {
 	}
 	for {
 		select {
-		case e, ok := <-s.queue:
+		case item, ok := <-s.queue:
 			if !ok {
 				flush()
 				return
 			}
-			batch = append(batch, e)
+			if item.clear != nil {
+				flush()
+				item.clear <- s.deleteDetectionEvents()
+				continue
+			}
+			batch = append(batch, item.event)
 			if len(batch) == cap(batch) {
 				flush()
 			}
@@ -95,6 +105,37 @@ func (s *Store) worker() {
 			// Idle instances do not write to disk merely to check expiry.
 		}
 	}
+}
+
+// ClearDetectionEvents serializes deletion behind previously queued writes.
+// Events recorded after the command may appear normally in the next batch.
+func (s *Store) ClearDetectionEvents() error {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.closed {
+		return fmt.Errorf("WAF event database is closed")
+	}
+	result := make(chan error, 1)
+	s.queue <- storeItem{clear: result}
+	return <-result
+}
+
+func (s *Store) deleteDetectionEvents() error {
+	return s.db.Update(func(tx *bolt.Tx) error {
+		c := tx.Bucket(eventBucket).Cursor()
+		for k, v := c.First(); k != nil; k, v = c.Next() {
+			var event Event
+			if err := json.Unmarshal(v, &event); err != nil {
+				return err
+			}
+			if event.Mode == "detection" {
+				if err := c.Delete(); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
 }
 
 func (s *Store) write(events []Event, now time.Time) error {

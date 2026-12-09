@@ -49,6 +49,7 @@ type Event struct {
 	Blocked        bool      `json:"blocked"`
 	BodyInspected  bool      `json:"body_inspected"`
 	Action         string    `json:"action"`
+	Mode           string    `json:"mode,omitempty"`
 	AnomalyScore   *int      `json:"anomaly_score,omitempty"`
 	ScoreThreshold *int      `json:"score_threshold,omitempty"`
 }
@@ -297,6 +298,7 @@ func (e *Engine) Inspect(r *http.Request, client, route string) (bool, error) {
 		threshold = transactionNumber(tx, "inbound_anomaly_score_threshold")
 	}
 	// Rule metadata messages are static, unlike matched data and expanded messages.
+	blocked := e.blocking && interruption != nil
 	for _, m := range matches {
 		// Coraza v3 exposes Log on its implementation, though not in the interface.
 		// If a future version omits it, omit the match rather than expose nolog data.
@@ -305,14 +307,14 @@ func (e *Engine) Inspect(r *http.Request, client, route string) (bool, error) {
 		}
 		if m.Rule().ID() >= 900000 && m.Message() != "" {
 			action := "detected"
-			if interruption != nil {
+			if blocked {
 				action = "blocked"
 			}
-			e.add(Event{Time: time.Now().UTC(), RequestID: requestID, ClientIP: client, Route: route, RuleID: m.Rule().ID(), Reason: ruleReason(m.Rule().ID()), Blocked: interruption != nil, BodyInspected: inspected, Action: action, AnomalyScore: score, ScoreThreshold: threshold})
+			e.add(Event{Time: time.Now().UTC(), RequestID: requestID, ClientIP: client, Route: route, RuleID: m.Rule().ID(), Reason: ruleReason(m.Rule().ID()), Blocked: blocked, BodyInspected: inspected, Action: action, Mode: e.Mode(), AnomalyScore: score, ScoreThreshold: threshold})
 		}
 	}
 	tx.ProcessLogging()
-	return interruption != nil, nil
+	return blocked, nil
 }
 
 // Coraza exposes transaction variables through its experimental plugin API.
@@ -376,6 +378,18 @@ func (e *Engine) add(v Event) {
 	e.events = append(e.events, v)
 	e.mu.Unlock()
 	emitAuditEvent(v)
+}
+
+func (e *Engine) ClearDetectionEvents() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	kept := e.events[:0]
+	for _, event := range e.events {
+		if event.Mode != "detection" {
+			kept = append(kept, event)
+		}
+	}
+	e.events = kept
 }
 func (e *Engine) Events() []Event {
 	e.mu.Lock()

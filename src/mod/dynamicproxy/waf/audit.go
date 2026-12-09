@@ -23,7 +23,7 @@ func init() {
 }
 
 func emitAuditEvent(event Event) {
-	if auditEvents == nil {
+	if auditEvents == nil || event.Mode == "detection" {
 		return
 	}
 	select {

@@ -237,6 +237,36 @@ func topWAFClients(events []waf.Event) []wafIPCount {
 	return top
 }
 
+func HandleWAFClearDetections(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if dynamicProxyRouter == nil {
+		http.Error(w, "proxy unavailable", http.StatusServiceUnavailable)
+		return
+	}
+	if store := waf.LocalStore(); store != nil {
+		if err := store.ClearDetectionEvents(); err != nil {
+			http.Error(w, "unable to clear WAF detection history", http.StatusInternalServerError)
+			return
+		}
+	}
+	seen := map[*dynamicproxy.ProxyEndpoint]bool{}
+	clear := func(endpoint *dynamicproxy.ProxyEndpoint) {
+		if endpoint != nil && !seen[endpoint] {
+			seen[endpoint] = true
+			endpoint.ClearWAFDetectionEvents()
+		}
+	}
+	for _, endpoint := range dynamicProxyRouter.GetProxyEndpointsAsMap() {
+		clear(endpoint)
+	}
+	clear(dynamicProxyRouter.Root)
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func HandleWAFEvents(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
