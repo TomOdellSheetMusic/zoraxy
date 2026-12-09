@@ -380,16 +380,23 @@ func (e *Engine) add(v Event) {
 	emitAuditEvent(v)
 }
 
-func (e *Engine) ClearDetectionEvents() {
+func (e *Engine) ClearDetectionEvents(includeLegacy bool) ClearCounts {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	kept := e.events[:0]
+	counts := ClearCounts{}
 	for _, event := range e.events {
-		if event.Mode != "detection" {
+		if !((!includeLegacy && event.Mode == "detection") || (includeLegacy && event.Mode == "" && !event.Blocked)) {
 			kept = append(kept, event)
+			if event.Mode == "" && !event.Blocked {
+				counts.Unknown++
+			}
+		} else {
+			counts.Removed++
 		}
 	}
 	e.events = kept
+	return counts
 }
 func (e *Engine) Events() []Event {
 	e.mu.Lock()

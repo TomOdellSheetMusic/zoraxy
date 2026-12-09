@@ -93,8 +93,10 @@
         <h3>Recent requests with rule matches</h3>
         <p>Each row represents one request. A rule match is a signal, not proof of an attack; legitimate traffic can trigger rules. Review repeated or unexpected requests and any blocked requests that affect an application.</p>
         <button type="button" class="ui basic button" id="wafClearDetections"><i class="trash alternate outline icon"></i> Clear detection-only history</button>
+        <button type="button" class="ui basic button" id="wafClearLegacy" style="display:none;"><i class="trash alternate outline icon"></i> Clear older unblocked events</button>
         <p><small>Clears events recorded in detection-only mode. Older events without a recorded mode remain, as do events from blocking mode. This does not change WAF rules or remove any existing bans.</small></p>
         <div id="wafClearError" class="ui negative message" role="alert" style="display:none;"></div>
+        <div id="wafClearResult" class="ui message" role="status" style="display:none;"></div>
         <p id="wafEventSummary">Loading…</p>
         <div class="ui stackable form"><div class="fields">
             <div class="five wide field"><label for="wafFilterRoute">Route</label><select id="wafFilterRoute"><option value="">All routes</option></select></div>
@@ -325,15 +327,25 @@
         });
     }
     byId('wafRefresh').on('click', function() { refresh(); });
-    byId('wafClearDetections').on('click', function() {
-        const button = byId('wafClearDetections').prop('disabled', true);
+    function clearWAFHistory(includeLegacy) {
+        const buttons = byId('wafClearDetections').add(byId('wafClearLegacy')).prop('disabled', true);
         byId('wafClearError').hide();
-        $.cjax({url: '/api/proxy/waf/clear-detections', method: 'POST',
-            success: function() { refresh({preserveEdits: true}); },
+        byId('wafClearResult').hide();
+        $.cjax({url: '/api/proxy/waf/clear-detections', method: 'POST', dataType: 'json', data: {include_legacy: includeLegacy ? 'true' : 'false'},
+            success: function(result) {
+                let message = 'Cleared ' + number(result.removed) + (includeLegacy ? ' older unblocked' : ' detection-only') + ' rule events.';
+                if (result.unknown) message += ' ' + number(result.unknown) + ' older unblocked events were kept because their mode is unknown. Clearing those could also remove unblocked matches from blocking-mode routes.';
+                else if (!result.removed) message += includeLegacy ? ' No older unblocked events were found.' : ' No detection-only events were found. Blocking-mode and older events are kept.';
+                byId('wafClearLegacy').toggle(result.unknown > 0);
+                byId('wafClearResult').text(message).show();
+                refresh({preserveEdits: true});
+            },
             error: function(xhr) { byId('wafClearError').text((xhr.responseText || 'Could not clear detection-only history.').trim()).show(); },
-            complete: function() { button.prop('disabled', false); }
+            complete: function() { buttons.prop('disabled', false); }
         });
-    });
+    }
+    byId('wafClearDetections').on('click', function() { clearWAFHistory(false); });
+    byId('wafClearLegacy').on('click', function() { clearWAFHistory(true); });
     byId('wafDiscard').on('click', function() { if (savesInProgress || bulkSaving) return; dirtyRoutes.clear(); saveErrors.clear(); showSaveErrors(); updateSaveControls(); render(false); byId('wafUpdated').text('Unsaved edits discarded.'); });
     byId('wafSaveAll').on('click', async function() {
         if (bulkSaving || savesInProgress || !dirtyRoutes.size) return;

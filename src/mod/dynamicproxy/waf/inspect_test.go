@@ -133,7 +133,7 @@ func TestCRSAnomalyScore(t *testing.T) {
 
 func TestClearInMemoryDetectionEvents(t *testing.T) {
 	e := &Engine{events: []Event{{Mode: "detection"}, {Mode: "blocking"}, {}}}
-	e.ClearDetectionEvents()
+	e.ClearDetectionEvents(false)
 	got := e.Events()
 	if len(got) != 2 || got[0].Mode != "blocking" || got[1].Mode != "" {
 		t.Fatalf("unexpected remaining events: %+v", got)
