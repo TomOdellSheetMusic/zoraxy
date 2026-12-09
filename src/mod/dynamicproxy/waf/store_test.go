@@ -139,7 +139,8 @@ func TestClearDetectionEventsPreservesBlockingAndLegacy(t *testing.T) {
 	s.Add(Event{Time: now, RuleID: 2, Mode: "blocking", Action: "blocked", Blocked: true})
 	s.Add(Event{Time: now, RuleID: 3, Mode: "blocking", Action: "detected"})
 	s.Add(Event{Time: now, RuleID: 4, Action: "detected"})
-	if err := s.ClearDetectionEvents(); err != nil {
+	counts, err := s.ClearDetectionEvents(false)
+	if err != nil || counts.Removed != 1 || counts.Unknown != 1 {
 		t.Fatal(err)
 	}
 	events, err := s.Snapshot(now)
@@ -152,11 +153,27 @@ func TestClearDetectionEventsPreservesBlockingAndLegacy(t *testing.T) {
 		}
 	}
 	s.Add(Event{Time: now, RuleID: 5, Mode: "detection"})
-	if err := s.ClearDetectionEvents(); err != nil {
+	counts, err = s.ClearDetectionEvents(false)
+	if err != nil || counts.Removed != 1 || counts.Unknown != 1 {
 		t.Fatal(err)
 	}
 	events, err = s.Snapshot(now)
 	if err != nil || len(events) != 3 {
 		t.Fatalf("pending detection reappeared: %+v err=%v", events, err)
+	}
+	s.Add(Event{Time: now, RuleID: 6, Mode: "detection"})
+	s.Add(Event{Time: now, RuleID: 7, Blocked: true})
+	counts, err = s.ClearDetectionEvents(true)
+	if err != nil || counts.Removed != 1 || counts.Unknown != 0 {
+		t.Fatalf("legacy clear counts=%+v err=%v", counts, err)
+	}
+	events, err = s.Snapshot(now)
+	if err != nil || len(events) != 4 {
+		t.Fatalf("legacy clear events=%+v err=%v", events, err)
+	}
+	for _, event := range events {
+		if event.RuleID == 4 {
+			t.Fatal("legacy unblocked event retained")
+		}
 	}
 }

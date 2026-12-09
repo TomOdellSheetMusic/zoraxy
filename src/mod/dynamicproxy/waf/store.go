@@ -25,8 +25,18 @@ type Store struct {
 }
 
 type storeItem struct {
-	event Event
-	clear chan error
+	event         Event
+	clear         chan clearResult
+	includeLegacy bool
+}
+
+type ClearCounts struct {
+	Removed int `json:"removed"`
+	Unknown int `json:"unknown"`
+}
+type clearResult struct {
+	counts ClearCounts
+	err    error
 }
 
 var eventBucket = []byte("events")
@@ -93,7 +103,8 @@ func (s *Store) worker() {
 			}
 			if item.clear != nil {
 				flush()
-				item.clear <- s.deleteDetectionEvents()
+				counts, err := s.deleteDetectionEvents(item.includeLegacy)
+				item.clear <- clearResult{counts: counts, err: err}
 				continue
 			}
 			batch = append(batch, item.event)
@@ -109,33 +120,42 @@ func (s *Store) worker() {
 
 // ClearDetectionEvents serializes deletion behind previously queued writes.
 // Events recorded after the command may appear normally in the next batch.
-func (s *Store) ClearDetectionEvents() error {
+func (s *Store) ClearDetectionEvents(includeLegacy bool) (ClearCounts, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	if s.closed {
-		return fmt.Errorf("WAF event database is closed")
+		return ClearCounts{}, fmt.Errorf("WAF event database is closed")
 	}
-	result := make(chan error, 1)
-	s.queue <- storeItem{clear: result}
-	return <-result
+	result := make(chan clearResult, 1)
+	s.queue <- storeItem{clear: result, includeLegacy: includeLegacy}
+	r := <-result
+	return r.counts, r.err
 }
 
-func (s *Store) deleteDetectionEvents() error {
-	return s.db.Update(func(tx *bolt.Tx) error {
+func (s *Store) deleteDetectionEvents(includeLegacy bool) (ClearCounts, error) {
+	var counts ClearCounts
+	err := s.db.Update(func(tx *bolt.Tx) error {
 		c := tx.Bucket(eventBucket).Cursor()
 		for k, v := c.First(); k != nil; k, v = c.Next() {
 			var event Event
 			if err := json.Unmarshal(v, &event); err != nil {
 				return err
 			}
-			if event.Mode == "detection" {
+			if (!includeLegacy && event.Mode == "detection") || (includeLegacy && event.Mode == "" && !event.Blocked) {
 				if err := c.Delete(); err != nil {
 					return err
 				}
+				counts.Removed++
+			} else if event.Mode == "" && !event.Blocked {
+				counts.Unknown++
 			}
 		}
 		return nil
 	})
+	if err != nil {
+		return ClearCounts{}, err
+	}
+	return counts, nil
 }
 
 func (s *Store) write(events []Event, now time.Time) error {

@@ -83,7 +83,8 @@ to the Zoraxy interface is also required.
 
 New events record whether the route was in detection or blocking mode. The
 dashboard can clear detection-mode history without clearing blocking-mode or
-legacy events, whose mode is unknown. The WAF does not ban IPs and does not send
+legacy events, whose mode is unknown. A separate action can clear old unblocked
+events, which may include matches from blocking-mode routes. The WAF does not ban IPs and does not send
 detection-only events to its optional syslog feed. Clearing local history does
 not remove existing bans or previously exported logs from external systems.
 

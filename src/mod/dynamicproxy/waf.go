@@ -43,10 +43,11 @@ func (endpoint *ProxyEndpoint) WAFEvents() []waf.Event {
 	return endpoint.wafEngine.Events()
 }
 
-func (endpoint *ProxyEndpoint) ClearWAFDetectionEvents() {
+func (endpoint *ProxyEndpoint) ClearWAFDetectionEvents(includeLegacy bool) waf.ClearCounts {
 	if endpoint.wafEngine != nil {
-		endpoint.wafEngine.ClearDetectionEvents()
+		return endpoint.wafEngine.ClearDetectionEvents(includeLegacy)
 	}
+	return waf.ClearCounts{}
 }
 
 func (endpoint *ProxyEndpoint) WAFStats() waf.Stats {
